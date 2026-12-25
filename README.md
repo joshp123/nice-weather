@@ -60,3 +60,7 @@ Upload the executable under `runner/niceweather-linux-amd64`, with the refresh i
 For a local check without publishing, build a native executable and run `niceweather forecast --out /tmp/weather-forecast-check`. Its fourteen daily images use each selected land point's owning weather cell and temperature correction. The fortnight image describes the typical day, using the same threshold median as the app. Score bytes are floored. The runner writes no climate scores or place facts.
 
 `/outlook/world`, `/outlook/europe` and `/outlook/usa` provide tomorrow's ready-to-post sentence, downloadable poster and dated share link. The runner makes these before publication; no social account is used. To render an existing forecast without downloading weather again, run `go run ./tools/outlook --out /tmp/weather-outlook-check`. See [outlook/README.md](outlook/README.md) for selection, styling and posting options.
+
+---
+
+[For AI agents](https://jjpcodes.com/agents/nice-weather/)
