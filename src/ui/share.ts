@@ -97,12 +97,16 @@ export async function drawShareCard(_width: number, _height: number, context: Sh
   for (let index = 0; index < pixels.length / 3; index++) pixels.set(source.subarray(index * 4, index * 4 + 3), index * 3);
   const { place, verdict, period, forecast } = context;
   let dates = periodPhrase(period, forecast);
-  if (forecast && (period.kind === 'forecast' || period.kind === 'forecast-day')) {
+  if (forecast && (period.kind === 'forecast' || period.kind === 'forecast-day' || period.kind === 'forecast-days')) {
     const date = (day: number) => {
       const value = new Date(`${forecast.firstDate}T12:00:00Z`); value.setUTCDate(value.getUTCDate() + day);
       return value.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     };
-    dates = period.kind === 'forecast-day' ? date(period.day) : `${date(0)} to ${date(forecast.days - 1)}`;
+    dates = period.kind === 'forecast-day'
+      ? date(period.day)
+      : period.kind === 'forecast-days'
+        ? `${date(period.firstDay)} to ${date(period.lastDay)}`
+        : `${date(0)} to ${date(forecast.days - 1)}`;
   } else dates = place ? `${dates[0].toUpperCase()}${dates.slice(1)}, typical weather` : 'Typical weather, from real days';
   const png = await shareImagePng({
     title: place ? `${countryFlag(place)} ${place.name}`.trim() : context.headline,

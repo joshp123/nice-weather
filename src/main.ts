@@ -1,17 +1,40 @@
-// Written by AI on 2026.10.17 by model Claude Fable 5.1; the page layout reshaped on 2026.10.18 by model claude opus 5.5.
-// Puts the map, the engine and the interface together. The engine draws and judges; the Worker names places;
-// this file holds what the visitor is looking at and keeps the link in step with it.
+// Written by AI on 2026.10.17 by model Claude Fable 5.1; redesigned on 2026.12.27 by model Gemini 4 Neon.
+// Wires the light-atlas shell: Top Bar, Live Map + Floating Legend, Unified 1-to-3 Place Inspector
+// (docked or expanded), Taste Panel (General / Cycling / Custom), and persistent bottom Time Rail.
 import './styles.css';
-import { bandOf, createWeatherEngine, tasteFromSliders, type Month, type Period, type PointVerdict, type WeatherEngine } from './engine';
+import {
+  CYCLING_SLIDER_VALUES,
+  GENERAL_SLIDER_VALUES,
+  bandOf,
+  createWeatherEngine,
+  profileOfSliders,
+  tasteFromSliders,
+  type MapLayer,
+  type Period,
+  type PointVerdict,
+  type ProfileId,
+  type WeatherEngine,
+} from './engine';
 import type { Actions } from './ui/actions';
-import { fetchForecastIndex, fetchPlace, resolveSlug, type PlaceDetails, type SearchResult } from './ui/api';
-import { renderCard } from './ui/card';
-import { button, closeIcon, el, shareIcon, tasteIcon } from './ui/dom';
+import { fetchForecastIndex, fetchPlace, resolveSlug, type SearchResult } from './ui/api';
+import { button, chevronIcon, closeIcon, el, shareIcon, tasteIcon } from './ui/dom';
 import { countryFlag } from './ui/countries';
 import { requestHome, inferredHome, timeZoneHome, isHomeWinter, regionalComparison } from './ui/home';
 import { createHeadline, forecastFreshness, headlineContext, headlineSentence, nicestPlaces, placeNames, viewportRegion, type AnswerLine, type HeadlinePlace } from './ui/headline';
-import { createMap, type WeatherMap } from './ui/map';
-import { DEFAULT_PERIOD, MONTH_SHORT, datedForecastPeriod, daysInPeriod, isForecast, monthsOfPeriod, periodTitle, samePeriod, upcomingForecastDays, type ForecastIndex } from './ui/periods';
+import { renderInspector, type InspectedPlaceView } from './ui/inspector';
+import { LAYER_OPTIONS, renderMapLegend } from './ui/legend';
+import { createMap, type ChosenPlace, type WeatherMap } from './ui/map';
+import {
+  DEFAULT_PERIOD,
+  datedForecastPeriod,
+  datedForecastRange,
+  daysInPeriod,
+  isForecast,
+  periodTitle,
+  samePeriod,
+  upcomingForecastDays,
+  type ForecastIndex,
+} from './ui/periods';
 import { createSearch } from './ui/search';
 import { rankingPopulation } from './ui/ranking';
 import { drawShareCard, renderPoster, type ShareContext } from './ui/share';
@@ -19,78 +42,106 @@ import { DEFAULT_SLIDERS, buildLink, loadSavedView, parseLink, saveView, sliders
 import { createTastePanel } from './ui/taste';
 import { bandColour, textOnBand } from './palette';
 import { DESIGN, withDesign } from './design';
-import { renderTimeBar } from './ui/timebar';
+import { renderTimeRail, type RailPlaceStrip } from './ui/timebar';
 
-// Shared links and share cards always point at the live site, also when made from a local copy.
 const PUBLIC_ORIGIN = 'https://nice.jjpcodes.com';
 const dataUrl = '/data/v6';
-const theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 const phone = matchMedia('(max-width: 720px)');
 
 const link = parseLink(new URL(location.href));
 const saved = loadSavedView();
 const restoreSavedView = location.pathname === '/' && !location.search;
-let state: AppState = { period: link.period ?? (restoreSavedView ? saved.period : null) ?? DEFAULT_PERIOD, sliders: { ...DEFAULT_SLIDERS, ...(restoreSavedView ? saved.sliders : {}), ...link.sliders }, place: null };
+
+let state: AppState = {
+  period: link.period ?? (restoreSavedView ? saved.period : null) ?? DEFAULT_PERIOD,
+  sliders: { ...DEFAULT_SLIDERS, ...(restoreSavedView ? saved.sliders : {}), ...link.sliders },
+  places: [],
+  expanded: link.expanded,
+  layer: link.layer ?? 'nice',
+  minimumBand: null,
+};
+
 let forecast: ForecastIndex | null = null;
-let details: PlaceDetails | null = null;
-let verdict: PointVerdict | null = null;
 let headlineText = '';
 let headlineRegion = 'the world';
 let home = timeZoneHome();
 let homeOverridden = false;
 let rankedPlaces: HeadlinePlace[] = [];
-let pickerOpen = false;
 let listOpen = false;
 let listCandidates: ReturnType<WeatherMap['rankingCandidates']> | null = null;
-let playing: number | undefined;
-let posterRequest = 0;
+let layerMenuOpen = false;
 let tasteOpen = false;
 let shareOpen = false;
+let posterRequest = 0;
 let periodProblem: string | null = null;
-/** A passing message beside the time: finding your location, a poster that failed. */
 let barMessage: AnswerLine | null = null;
-/** The camera is remembered only once the visitor has moved the map, so a first visit always frames the world. */
 let cameraChosen = Boolean(saved.camera);
-let placeRequest = 0;
-/** While the poster moves the camera to frame its places, the answer must not change under it. */
 let framingPoster = false;
 let weatherLoading = true;
-/** A change of taste is fetching weather: the last answer stays on screen, marked as updating, until the new one is ready. */
 let lastChangeWasTaste = false;
 let updatingForTaste = false;
 const weatherReadyWaiters: (() => void)[] = [];
 let progressTimer: number | undefined;
-/** Which panels are open, so the answer's labels are placed again when that changes. */
 let openPanels = '';
 let remainingCitiesRequested = false;
 let remainingCitiesReady = false;
+let forecastRecordsReady = false;
+let climateRecordsReady = false;
+const placeRequests = new Map<string, number>();
+let placeReqSeq = 0;
 
-// The page: a top bar (the brand, the answer, search and tools), the map, and a bottom bar (when, and the key).
-// Panels open on the same margins: the list and the time picker on the left, a place and the taste on the right.
+// ---------------------------------------------------------------- shell DOM
+
 const app = document.getElementById('app')!;
 const topBar = el('header', 'top-bar');
 const topActions = el('div', 'top-actions');
+const workspace = el('div', 'workspace');
+const mapPane = el('div', 'map-pane');
 const mapContainer = el('div', 'map');
-const bottomBar = el('footer', 'bottom-bar');
-const headline = createHeadline(() => toggleList());
-const wordmark = el('h1', 'wordmark', 'Nice!');
-const cardSlot = el('div', 'slot slot-card');
-const tasteSlot = el('div', 'slot slot-taste');
-const listSlot = el('div', 'slot slot-list');
-const pickerSlot = el('div', 'slot slot-picker');
+const legendSlot = el('div', 'legend-slot');
+const zoomControls = el('div', 'map-zoom');
+const listSlot = el('div', 'list-slot');
+const tasteSlot = el('div', 'taste-slot');
+const inspectorPane = el('aside', 'inspector-pane');
+const timeRailSlot = el('footer', 'time-rail');
 const posterSlot = el('div', 'poster-slot');
-app.append(topBar, mapContainer, bottomBar, listSlot, pickerSlot, tasteSlot, cardSlot, posterSlot);
+
+const headline = createHeadline(() => toggleList());
+const wordmark = button('wordmark-btn', 'Nice!', () => {
+  if (state.places.length || state.expanded || state.layer !== 'nice' || state.minimumBand !== null) {
+    state = { ...state, places: [], expanded: false, layer: 'nice', minimumBand: null };
+    engine.setMinimumBand(null);
+    void engine.setMapLayer('nice').catch(showProblem);
+    syncMapPins();
+    render();
+    updateLink();
+  }
+}, 'Nice Weather home');
+
+mapPane.append(mapContainer, zoomControls, legendSlot, listSlot);
+workspace.append(mapPane, inspectorPane, tasteSlot);
+app.append(topBar, workspace, timeRailSlot, posterSlot);
 app.dataset.design = DESIGN;
 
 const startCamera = link.target?.kind === 'point'
   ? { center: [link.target.longitude, link.target.latitude] as const, zoom: link.target.zoom ?? 5 }
   : saved.camera;
-const weatherMap: WeatherMap = await createMap(mapContainer, theme, startCamera, dataUrl, home?.longitude);
+
+const weatherMap: WeatherMap = await createMap(mapContainer, 'light', startCamera, dataUrl, home?.longitude);
 const { map } = weatherMap;
 window.niceWeatherMap = map;
+
+zoomControls.append(
+  button('', '+', () => map.zoomIn(), 'Zoom in'),
+  button('', '−', () => map.zoomOut(), 'Zoom out'),
+);
+
 const engine: WeatherEngine = createWeatherEngine(map, {
   dataUrl,
-  onRedraw: timing => { performance.measure('nice-weather-redraw', { start: performance.now() - timing.milliseconds, end: performance.now() }); afterRedraw(); },
+  onRedraw: timing => {
+    performance.measure('nice-weather-redraw', { start: performance.now() - timing.milliseconds, end: performance.now() });
+    afterRedraw();
+  },
   onLoadingChange(loading) {
     weatherLoading = loading;
     updatingForTaste = loading && lastChangeWasTaste;
@@ -98,27 +149,57 @@ const engine: WeatherEngine = createWeatherEngine(map, {
       labelCities();
       for (const resolve of weatherReadyWaiters.splice(0)) resolve();
     }
-    if (state.place && !updatingForTaste) {
-      verdict = engine.judgePoint(state.place.latitude, state.place.longitude);
-      markChosenPlace();
-    }
+    syncMapPins();
     render();
     if (updatingForTaste || progressTimer !== undefined) showTasteProgress();
   },
 });
 map.addLayer(engine.layer, 'sea');
 
-const judge = (place: Place, period: Period): PointVerdict | null => engine.judgePoint(place.latitude, place.longitude, period);
+const judge = (place: Place, period: Period = state.period): PointVerdict | null => engine.judgePoint(place.latitude, place.longitude, period);
 
-// ---------------------------------------------------------------- what the visitor can do
+// Keep MapLibre cleanly sized whenever inspector docks, expands, or closes
+let mapResizeFrame = 0;
+const mapPaneObserver = new ResizeObserver(() => {
+  cancelAnimationFrame(mapResizeFrame);
+  mapResizeFrame = requestAnimationFrame(() => {
+    if (!state.expanded) map.resize();
+  });
+});
+mapPaneObserver.observe(mapPane);
+
+// ---------------------------------------------------------------- records prefetch for inspector
+
+function ensureInspectorRecords(): void {
+  if (!state.places.length) return;
+  if (isForecast(state.period)) {
+    if (!forecastRecordsReady) {
+      void engine.prepareForecast().then(() => {
+        forecastRecordsReady = true;
+        render();
+      }).catch(showProblem);
+    }
+  } else {
+    void engine.prepareYear().then(render).catch(() => {});
+    if (!climateRecordsReady) {
+      void engine.prepareClimateRecords().then(() => {
+        climateRecordsReady = true;
+        render();
+      }).catch(showProblem);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- actions
 
 const actions: Actions = {
   setPeriod(period) {
     if (period.kind === 'forecast-day' && forecast) period = datedForecastPeriod(forecast, period.day);
+    if (period.kind === 'forecast-days' && forecast) period = datedForecastRange(forecast, period.firstDay, period.lastDay);
     if (samePeriod(period, state.period)) return;
     state = { ...state, period };
-    if (playing && period.kind !== 'month') stopPlaying();
     void applyPeriod();
+    ensureInspectorRecords();
     render();
     updateLink();
   },
@@ -131,24 +212,74 @@ const actions: Actions = {
     render();
     updateLink();
   },
-  resetSliders() {
-    state = { ...state, sliders: DEFAULT_SLIDERS };
+  setProfile(profile: ProfileId) {
+    const next = profile === 'cycling' ? CYCLING_SLIDER_VALUES : GENERAL_SLIDER_VALUES;
+    state = { ...state, sliders: { ...next } };
     tastePanel.update(state.sliders);
     lastChangeWasTaste = true;
     void engine.setTaste(tasteFromSliders(state.sliders)).catch(showProblem);
     render();
     updateLink();
   },
-  selectPoint(latitude, longitude) {
-    selectPlace({ name: '', region: '', latitude, longitude, slug: null });
+  resetSliders() {
+    actions.setProfile('general');
   },
-  selectSearchResult(result: SearchResult) {
+  setLayer(layer: MapLayer) {
+    layerMenuOpen = false;
+    if (layer === state.layer) { render(); return; }
+    state = { ...state, layer, minimumBand: layer === 'nice' ? state.minimumBand : null };
+    engine.setMinimumBand(state.minimumBand);
+    void engine.setMapLayer(layer).then(() => render()).catch(showProblem);
+    render();
+    updateLink();
+  },
+  setMinimumBand(band: number | null) {
+    state = { ...state, minimumBand: band };
+    engine.setMinimumBand(band);
+    render();
+  },
+  selectPoint(latitude, longitude, addToComparison = false) {
+    addOrSelectPlace({ name: '', region: '', latitude, longitude, slug: null }, addToComparison);
+  },
+  selectSearchResult(result: SearchResult, addToComparison = false) {
     cameraChosen = true;
-    map.flyTo({ center: [result.longitude, result.latitude], zoom: Math.max(map.getZoom(), 5) });
-    selectPlace({ name: result.name, region: result.region, latitude: result.latitude, longitude: result.longitude, slug: result.slug ?? null });
+    const place: Place = { name: result.name, region: result.region, latitude: result.latitude, longitude: result.longitude, slug: result.slug ?? null };
+    addOrSelectPlace(place, addToComparison);
+    if (!state.expanded) {
+      if (state.places.length > 1) fitPlacesOnMap(state.places);
+      else map.flyTo({ center: [result.longitude, result.latitude], zoom: Math.max(map.getZoom(), 5) });
+    }
+  },
+  startAddPlace() {
+    tasteOpen = false;
+    layerMenuOpen = false;
+    listOpen = false;
+    search.focusForCompare();
+  },
+  removePlace(index: number) {
+    const next = state.places.filter((_, i) => i !== index);
+    state = { ...state, places: next, expanded: next.length > 1 ? state.expanded : false };
+    syncMapPins();
+    render();
+    updateLink();
+  },
+  clearPlaces() {
+    state = { ...state, places: [], expanded: false };
+    syncMapPins();
+    render();
+    updateLink();
+  },
+  setExpanded(expanded: boolean) {
+    if (state.places.length < 2) expanded = false;
+    if (expanded === state.expanded) return;
+    state = { ...state, expanded };
+    render();
+    updateLink();
+    if (!expanded) requestAnimationFrame(() => map.resize());
   },
   locate() {
-    barMessage = { text: 'Finding your location…', warning: false }; render();
+    barMessage = { text: 'Finding your location…', warning: false };
+    render();
     navigator.geolocation.getCurrentPosition(position => {
       const latitude = Math.round(position.coords.latitude * 100) / 100;
       const longitude = Math.round(position.coords.longitude * 100) / 100;
@@ -158,38 +289,103 @@ const actions: Actions = {
       homeOverridden = true;
       home = { name: 'Your location', region: '', latitude, longitude, slug: null };
       void fetchPlace(latitude, longitude).then(found => { home = found; render(); });
-      actions.selectPoint(latitude, longitude);
-    }, () => { barMessage = { text: 'Location is not available. Search for your place instead.', warning: true }; render(); }, { timeout: 15000, enableHighAccuracy: true, maximumAge: 0 });
-  },
-  closePlace() {
-    placeRequest++;
-    state = { ...state, place: null };
-    details = null;
-    verdict = null;
-    weatherMap.showChosenPlace(null);
-    render();
-    updateLink();
+      actions.selectPoint(latitude, longitude, false);
+    }, () => {
+      barMessage = { text: 'Location unavailable. Search for a place instead.', warning: true };
+      render();
+    }, { timeout: 15000, enableHighAccuracy: true, maximumAge: 0 });
   },
   toggleTaste() {
     tasteOpen = !tasteOpen;
-    if (tasteOpen) { pickerOpen = false; listOpen = false; void engine.prepareTaste().catch(showProblem); }
+    if (tasteOpen) {
+      layerMenuOpen = false;
+      listOpen = false;
+      void engine.prepareTaste().catch(showProblem);
+    }
     render();
   },
   toggleShare() {
     if (shareOpen) { closePoster(); return; }
-    void openPoster().catch(error => { barMessage = { text: error instanceof Error ? error.message : String(error), warning: true }; render(); });
+    void openPoster().catch(error => {
+      barMessage = { text: error instanceof Error ? error.message : String(error), warning: true };
+      render();
+    });
   },
 };
 
-/** The chosen place on the map: a ring, its name, and the same number a city label would show. */
-function markChosenPlace(): void {
-  const place = state.place;
-  if (!place) { weatherMap.showChosenPlace(null); return; }
-  const displayedNumber = verdict ? (state.period.kind === 'forecast-day' ? Math.floor(verdict.meanScore) : verdict.niceDayCount) : undefined;
-  weatherMap.showChosenPlace({ latitude: place.latitude, longitude: place.longitude, name: place.name, score: verdict?.meanScore, displayedNumber });
+function placeIdentity(place: Place): string {
+  return place.slug ?? `${place.latitude.toFixed(3)},${place.longitude.toFixed(3)}`;
 }
 
-/** While a change of taste downloads its weather, the taste panel says how far it has come. */
+function fitPlacesOnMap(places: readonly Place[]): void {
+  if (places.length < 2) return;
+  const lngs = places.map(p => p.longitude);
+  const lats = places.map(p => p.latitude);
+  const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  if (maxLng - minLng < 160) {
+    map.fitBounds([[minLng, minLat], [maxLng, maxLat]], { padding: 70, maxZoom: 6, duration: 500 });
+  }
+}
+
+function addOrSelectPlace(place: Place, addToComparison: boolean): void {
+  listOpen = false;
+  layerMenuOpen = false;
+  barMessage = null;
+  if (phone.matches) tasteOpen = false;
+
+  const id = placeIdentity(place);
+  let nextPlaces: Place[];
+  if (addToComparison && state.places.length > 0) {
+    const existing = state.places.findIndex(p => placeIdentity(p) === id);
+    if (existing >= 0) nextPlaces = [...state.places];
+    else nextPlaces = [...state.places.slice(0, 2), place];
+  } else {
+    nextPlaces = [place];
+  }
+
+  state = { ...state, places: nextPlaces, expanded: nextPlaces.length > 1 ? state.expanded : false };
+  syncMapPins();
+  ensureInspectorRecords();
+  render();
+  updateLink();
+
+  const reqId = ++placeReqSeq;
+  placeRequests.set(id, reqId);
+
+  fetchPlace(place.latitude, place.longitude).then(loaded => {
+    if (placeRequests.get(id) !== reqId) return;
+    const resolved: Place = { name: loaded.name, region: loaded.region, latitude: loaded.latitude, longitude: loaded.longitude, slug: loaded.slug };
+    const idx = state.places.findIndex(p => placeIdentity(p) === id);
+    if (idx < 0) return;
+    const updated = [...state.places];
+    updated[idx] = resolved;
+    state = { ...state, places: updated };
+    syncMapPins();
+    render();
+    updateLink();
+  }).catch(() => {
+    if (placeRequests.get(id) !== reqId || place.name) return;
+    const coordinates = `${Math.abs(place.latitude).toFixed(2)}° ${place.latitude >= 0 ? 'N' : 'S'}, ${Math.abs(place.longitude).toFixed(2)}° ${place.longitude >= 0 ? 'E' : 'W'}`;
+    const idx = state.places.findIndex(p => placeIdentity(p) === id);
+    if (idx < 0) return;
+    const updated = [...state.places];
+    updated[idx] = { ...place, name: coordinates };
+    state = { ...state, places: updated };
+    syncMapPins();
+    render();
+  });
+}
+
+function syncMapPins(): void {
+  const pins: ChosenPlace[] = state.places.map(place => {
+    const v = judge(place);
+    const displayedNumber = v ? (state.period.kind === 'forecast-day' ? Math.floor(v.meanScore) : v.niceDayCount) : undefined;
+    return { latitude: place.latitude, longitude: place.longitude, name: place.name, score: v?.meanScore, displayedNumber };
+  });
+  weatherMap.showChosenPlaces(pins);
+}
+
 function showTasteProgress(): void {
   window.clearTimeout(progressTimer);
   progressTimer = undefined;
@@ -198,56 +394,13 @@ function showTasteProgress(): void {
   progressTimer = window.setTimeout(showTasteProgress, 200);
 }
 
-function selectPlace(place: Place): void {
-  pickerOpen = false; listOpen = false; barMessage = null;
-  const request = ++placeRequest;
-  state = { ...state, place };
-  details = null;
-  verdict = engine.judgePoint(place.latitude, place.longitude);
-  markChosenPlace();
-  if (phone.matches) tasteOpen = false;
-  render();
-  updateLink();
-  keepPlaceInView(place);
-  if (!isForecast(state.period)) void engine.prepareYear().then(render).catch(showProblem);
-  fetchPlace(place.latitude, place.longitude).then(loaded => {
-    if (request !== placeRequest) return;
-    details = loaded;
-    const resolvedPlace: Place = { name: loaded.name, region: loaded.region, latitude: loaded.latitude, longitude: loaded.longitude, slug: loaded.slug };
-    state = { ...state, place: resolvedPlace };
-    verdict = engine.judgePoint(resolvedPlace.latitude, resolvedPlace.longitude);
-    markChosenPlace();
-    render();
-    updateLink();
-    if (resolvedPlace.latitude !== place.latitude || resolvedPlace.longitude !== place.longitude) keepPlaceInView(resolvedPlace);
-  }).catch(() => {
-    if (request !== placeRequest || place.name) return;
-    const coordinates = `${Math.abs(place.latitude).toFixed(2)}° ${place.latitude >= 0 ? 'N' : 'S'}, ${Math.abs(place.longitude).toFixed(2)}° ${place.longitude >= 0 ? 'E' : 'W'}`;
-    state = { ...state, place: { ...place, name: coordinates } };
-    markChosenPlace();
-    render();
-  });
-}
-
-/** On a phone the card covers the lower map; keep the chosen spot in the part of the map still showing above it. */
-function keepPlaceInView(place: Place): void {
-  if (!phone.matches) return;
-  requestAnimationFrame(() => {
-    const mapArea = mapContainer.getBoundingClientRect();
-    const showingBottom = Math.min(cardSlot.getBoundingClientRect().top, mapArea.bottom);
-    const offsetFromMapMiddle = (mapArea.top + showingBottom) / 2 - (mapArea.top + mapArea.height / 2);
-    map.easeTo({ duration: 0, center: [place.longitude, place.latitude], padding: { top: 0, bottom: 0, left: 0, right: 0 }, offset: [0, offsetFromMapMiddle] });
-  });
-}
-
-// ---------------------------------------------------------------- the engine
+// ---------------------------------------------------------------- engine lifecycle
 
 async function applyPeriod(): Promise<void> {
   const period = state.period;
   periodProblem = null;
   lastChangeWasTaste = false;
   weatherLoading = true;
-  verdict = null;
   rankedPlaces = [];
   headlineText = `Where is it nice? ${periodTitle(period, forecast)}.`;
   render();
@@ -260,7 +413,7 @@ async function applyPeriod(): Promise<void> {
   } catch (error) {
     if (!samePeriod(period, state.period)) return;
     weatherLoading = false;
-    periodProblem = `The weather for this period could not be loaded. ${error instanceof Error ? error.message : String(error)}`;
+    periodProblem = `Weather could not be loaded. ${error instanceof Error ? error.message : String(error)}`;
     render();
   }
 }
@@ -270,9 +423,7 @@ function showProblem(error: unknown): void {
   render();
 }
 
-/** After every redraw: numbers on the city labels, the headline, and the chosen place's verdict. */
 function afterRedraw(): void {
-  const started = performance.now();
   if (!remainingCitiesRequested) {
     remainingCitiesRequested = true;
     void weatherMap.loadRemainingCities().then(() => {
@@ -283,31 +434,26 @@ function afterRedraw(): void {
   }
   periodProblem = null;
   labelCities();
-  const labelled = performance.now();
-  const ranked = performance.now();
-  if (state.place && !updatingForTaste) {
-    verdict = engine.judgePoint(state.place.latitude, state.place.longitude);
-    markChosenPlace();
-  }
+  syncMapPins();
   render();
-  performance.measure('nice-weather-interface', { start: started, end: performance.now(), detail: { labels: labelled - started, ranking: ranked - labelled, render: performance.now() - ranked } });
 }
 
-/** The answer is not worked out while the poster is being made: framing the poster moves the map under it. */
 function updateHeadline(): void {
   if (shareOpen || framingPoster) return;
   workOutAnswer();
 }
 
 function workOutAnswer(): void {
-  if (!remainingCitiesReady || weatherLoading) return;
+  if (!remainingCitiesReady || weatherLoading || state.expanded) return;
   const population = rankingPopulation(map.getZoom());
   const candidates = listOpen && listCandidates ? listCandidates : weatherMap.rankingCandidates(population);
   headlineRegion = viewportRegion(map.getBounds());
   rankedPlaces = nicestPlaces(engine, candidates, daysInPeriod(state.period, forecast), map.getBounds(), 8, population);
-  headlineText = !candidates.length ? 'No towns here. Choose a spot on the map to see its weather.' : !rankedPlaces.length && candidates.some(place => engine.pointLoading(place.latitude, place.longitude))
-    ? 'Finding the nicest places on this map…'
-    : headlineSentence(state.period, forecast, rankedPlaces.slice(0, 3), headlineRegion);
+  headlineText = !candidates.length
+    ? 'No towns in view. Click any spot on the map.'
+    : !rankedPlaces.length && candidates.some(place => engine.pointLoading(place.latitude, place.longitude))
+      ? 'Finding the nicest places on this map…'
+      : headlineSentence(state.period, forecast, rankedPlaces.slice(0, 3), headlineRegion);
 }
 
 function labelCities(): void {
@@ -325,65 +471,69 @@ function labelCities(): void {
   const cities = [...new Map([...labelCandidates, ...weatherMap.visibleCities().filter(place => priority.has(place.slug))].map(place => [place.slug, place])).values()];
   const counts = engine.countPoints(cities);
   const scores = engine.scorePoints(cities);
-  // A single day shows its score, rounded down as everywhere else, so a label never reads 100 where the card says 99.
-  weatherMap.labelCities(cities, scores, state.period.kind === 'forecast-day' ? scores.map(Math.floor) : Float32Array.from(cities, (_, index) => counts[index * 3]), rankedPlaces.slice(0, 3).map(place => place.slug!));
+  weatherMap.labelCities(
+    cities,
+    scores,
+    state.period.kind === 'forecast-day' ? scores.map(Math.floor) : Float32Array.from(cities, (_, index) => counts[index * 3]),
+    rankedPlaces.slice(0, 3).map(place => place.slug!),
+  );
 }
 
 function chooseRankedPlace(place: HeadlinePlace): void {
-  actions.selectSearchResult({ ...place, region: place.region ?? '', slug: place.slug });
-}
-
-function stopPlaying(): void { window.clearTimeout(playing); playing = undefined; }
-function togglePlaying(): void {
-  if (playing) { stopPlaying(); render(); return; }
-  const advance = async () => {
-    const month = state.period.kind === 'month' ? (state.period.month % 12 + 1) as Month : 1;
-    state = { ...state, period: { kind: 'month', month } };
-    await applyPeriod(); updateLink();
-    if (playing) { playing = window.setTimeout(advance, 1200); render(); }
-  };
-  playing = window.setTimeout(advance, 0);
-  render();
+  actions.selectSearchResult({ ...place, region: place.region ?? '', slug: place.slug }, false);
 }
 
 function toggleList(): void {
   listCandidates = listOpen ? null : weatherMap.rankingCandidates(rankingPopulation(map.getZoom()));
   listOpen = !listOpen;
-  pickerOpen = false;
   tasteOpen = false;
-  if (state.place) actions.closePlace();
-  else render();
+  layerMenuOpen = false;
+  render();
 }
 
 function renderList(): void {
-  if (!listOpen) {
-    listSlot.replaceChildren();
-    return;
-  }
+  if (!listOpen) { listSlot.replaceChildren(); return; }
   const days = daysInPeriod(state.period, forecast);
   const close = button('icon-button', '', toggleList, 'Close');
   close.innerHTML = closeIcon;
   const title = state.period.kind === 'forecast-day' ? 'Highest scores' : 'Nicest places';
-  const list = el('section', 'place-list panel', el('header', 'panel-header', el('div', '', el('h2', 'panel-title', title), el('p', 'panel-subtitle', state.period.kind === 'forecast-day' ? 'Score out of 100' : `Nice days out of ${days}`)), close));
+  const list = el('section', 'place-list panel',
+    el('header', 'panel-header',
+      el('div', '', el('h2', 'panel-title', title), el('p', 'panel-subtitle', state.period.kind === 'forecast-day' ? 'Score out of 100' : `Nice days out of ${days}`)),
+      close,
+    ),
+  );
   const rows = el('ol', 'ranked-places');
   if (!rankedPlaces.length) list.append(el('p', 'home-line', headlineText));
-  rankedPlaces.slice(0, phone.matches ? 8 : 5).forEach((place, index) => {
+  rankedPlaces.slice(0, 6).forEach((place, index) => {
     const count = el('span', 'count-pill', state.period.kind === 'forecast-day' ? Math.floor(place.score) : Math.round(place.niceDayCount));
     count.style.background = bandColour(place.score);
     count.style.color = textOnBand(place.score);
     const row = button('ranked-place', el('span', 'rank-number', index + 1), () => chooseRankedPlace(place));
-    row.append(el('span', 'rank-name', el('span', '', `${countryFlag(place)} ${place.name}`.trim()), el('small', '', state.period.kind === 'forecast-day' ? bandOf(place.score) : `nice ${place.niceDayCount} · perfect ${place.perfectDayCount}`)), count);
+    row.append(
+      el('span', 'rank-name', el('span', '', `${countryFlag(place)} ${place.name}`.trim()), el('small', '', state.period.kind === 'forecast-day' ? bandOf(place.score) : `nice ${place.niceDayCount} · perfect ${place.perfectDayCount}`)),
+      count,
+    );
     rows.append(el('li', '', row));
   });
-  if (rankedPlaces.length) list.append(rows, el('p', 'home-line', state.period.kind === 'forecast-day' ? 'Ranked by the day’s score.' : 'Ranked by nice days; a perfect day counts twice.'));
+  if (rankedPlaces.length) list.append(rows);
   const regional = regionalComparison(home);
-  const yardsticks = [home ? comparisonLine('Home', home) : null, regional.name !== home?.name ? comparisonLine('Compare', regional) : null].filter(line => line !== null);
+  const yardsticks = [home ? comparisonLine('Home', home) : null, regional.name !== home?.name ? comparisonLine('Compare', regional) : null].filter(Boolean) as HTMLElement[];
   if (yardsticks.length) list.append(el('div', 'home-lines', ...yardsticks));
   listSlot.replaceChildren(list);
 }
 
-/** Closing the poster also puts the answer's labels back on the map: a redraw while the poster covered the map
- *  could not place them, because label placement keeps clear of anything covering the map. */
+function comparisonLine(label: string, place: Place): HTMLElement | null {
+  const v = judge(place);
+  if (!v) return null;
+  const figures = state.period.kind === 'forecast-day'
+    ? `${Math.floor(v.meanScore)}/100, ${v.band}.`
+    : `${Math.round(v.niceDayCount)} of ${v.countedDays ?? daysInPeriod(state.period, forecast)} nice days.`;
+  return el('p', 'home-line', `${label}: `, button('inline-place', `${countryFlag(place)} ${place.name}`.trim(), () => actions.selectSearchResult(place)), ` · ${figures}`);
+}
+
+// ---------------------------------------------------------------- share poster
+
 function closePoster(): void {
   posterRequest++;
   shareOpen = false;
@@ -396,14 +546,29 @@ function weatherReady(): Promise<void> {
   return weatherLoading ? new Promise(resolve => weatherReadyWaiters.push(resolve)) : Promise.resolve();
 }
 
+function shareContext(): ShareContext {
+  const primary = state.places[0] ?? null;
+  const primaryVerdict = primary ? judge(primary) : null;
+  return {
+    map,
+    place: primary,
+    verdict: primaryVerdict,
+    period: state.period,
+    forecast,
+    headline: headlineText,
+    subjects: state.places,
+    link: new URL(buildLink(
+      primary ? state : { ...state, places: [{ name: '', region: '', slug: null, latitude: map.getCenter().lat, longitude: map.getCenter().lng }] },
+      map.getZoom(),
+    ), PUBLIC_ORIGIN).href,
+  };
+}
+
 async function openPoster(): Promise<void> {
-  if (playing) stopPlaying();
   const request = ++posterRequest;
-  // The overlay goes up first: behind it the map is briefly redrawn at the poster's size.
   shareOpen = true;
-  posterSlot.replaceChildren(el('section', 'poster-overlay making', el('p', 'poster-status', 'Making the poster…')));
+  posterSlot.replaceChildren(el('section', 'poster-overlay making', el('p', 'poster-status', 'Making the share image…')));
   render();
-  // The poster names what the map shows now, so it waits for the weather and works the answer out for this exact view.
   await weatherReady();
   if (request !== posterRequest) return;
   workOutAnswer();
@@ -420,109 +585,155 @@ async function openPoster(): Promise<void> {
   }
 }
 
-// ---------------------------------------------------------------- the interface
+// ---------------------------------------------------------------- UI render
 
 const tastePanel = createTastePanel(state.sliders, actions);
 tasteSlot.append(tastePanel.element);
 const search = createSearch(actions);
 
-function shareContext(): ShareContext {
-  return { map, place: state.place, verdict, period: state.period, forecast, headline: headlineText, subjects: state.place ? [state.place] : [], link: new URL(buildLink(state.place ? state : { ...state, place: { name: '', region: '', slug: null, latitude: map.getCenter().lat, longitude: map.getCenter().lng } }, map.getZoom()), PUBLIC_ORIGIN).href };
+function buildLayerControl(): HTMLElement {
+  const current = LAYER_OPTIONS.find(o => o.id === state.layer) ?? LAYER_OPTIONS[0];
+  const trigger = button(`button${layerMenuOpen || state.layer !== 'nice' ? ' selected' : ''}`, '', () => {
+    layerMenuOpen = !layerMenuOpen;
+    if (layerMenuOpen) { tasteOpen = false; listOpen = false; }
+    render();
+  }, 'Map layer');
+  const chev = el('span', 'button-icon');
+  chev.innerHTML = chevronIcon;
+  trigger.append(el('span', '', phone.matches ? current.shortLabel : `Layer: ${current.shortLabel}`), chev);
+  trigger.setAttribute('aria-expanded', String(layerMenuOpen));
+
+  const wrap = el('div', 'layer-menu-wrap', trigger);
+  if (layerMenuOpen) {
+    const menu = el('div', 'layer-menu panel');
+    menu.setAttribute('role', 'menu');
+    for (const option of LAYER_OPTIONS) {
+      const item = button(`layer-option${option.id === state.layer ? ' selected' : ''}`, '', () => actions.setLayer(option.id));
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(option.id === state.layer));
+      item.append(el('strong', '', option.label), el('span', 'muted', option.description));
+      menu.append(item);
+    }
+    wrap.append(menu);
+  }
+  return wrap;
 }
 
-/** Taste and Share: words in the top bar on a computer, icons beside the time on a phone. */
-function toolButton(label: string, icon: string, onClick: () => void, active: boolean): HTMLButtonElement {
-  const tool = button(phone.matches ? `icon-button${active ? ' selected' : ''}` : `button${active ? ' selected' : ''}`, '', onClick, label);
-  if (phone.matches) tool.innerHTML = icon;
-  else tool.textContent = label;
-  tool.setAttribute('aria-pressed', String(active));
-  return tool;
+function buildRailStrips(): RailPlaceStrip[] {
+  const forecastMode = isForecast(state.period);
+  const targets: readonly Place[] = state.places.length ? state.places : home ? [home] : [];
+  return targets.map(place => {
+    const shortName = place.name ? place.name.slice(0, 3).toUpperCase() : 'MAP';
+    if (forecastMode) {
+      const inspected = engine.inspectPointForecast(place.latitude, place.longitude);
+      if (inspected) return { label: shortName, scores: inspected.map(d => d.score) };
+      const count = forecast?.days ?? 14;
+      const scores = Array.from({ length: count }, (_, day) => judge(place, { kind: 'forecast-day', day })?.meanScore ?? NaN);
+      return { label: shortName, scores };
+    }
+    const scores = Array.from({ length: 12 }, (_, idx) => judge(place, { kind: 'month', month: (idx + 1) as 1 })?.meanScore ?? NaN);
+    return { label: shortName, scores };
+  });
 }
 
 function render(): void {
   const tasteIsDefault = slidersAreDefault(state.sliders);
-  const status: AnswerLine | null = periodProblem ? { text: periodProblem, warning: true }
-    : updatingForTaste && rankedPlaces.length ? null
-    : weatherLoading ? { text: 'Loading the weather…', warning: false }
-    : !rankedPlaces.length ? { text: headlineText.startsWith('Nowhere') ? 'Nowhere here is nice. Zoom out to find nice weather.' : headlineText.startsWith('Few nice days') ? 'Few nice days here. Zoom out to find more.' : headlineText, warning: false } : null;
-  const yourWinter = isHomeWinter(state.period, home);
-  headline.set(updatingForTaste ? 'Updating the map for your taste…' : headlineContext(state.period, forecast, headlineRegion, yourWinter), status ? null : placeNames(rankedPlaces, chooseRankedPlace), status, updatingForTaste);
+  const activeProfile = profileOfSliders(state.sliders);
+  const profileWord = activeProfile === 'general' ? 'General' : activeProfile === 'cycling' ? 'Cycling' : 'Custom';
 
-  const scorePlace = state.place ?? home;
-  const scoreDetails = state.place ? details : null;
-  const monthScores = scorePlace ? Array.from({ length: 12 }, (_, index) => judge(scorePlace, { kind: 'month', month: (index + 1) as Month })?.meanScore ?? (tasteIsDefault ? scoreDetails?.months?.[index]?.score : undefined) ?? NaN) : undefined;
-  const dayScores = scorePlace && forecast ? Array.from({ length: forecast.days }, (_, day) => judge(scorePlace, { kind: 'forecast-day', day })?.meanScore ?? NaN) : undefined;
-  const scoreVerdict = scorePlace ? judge(scorePlace, state.period) : null;
-  const stretchLabel = `${isHomeWinter(state.period, home) ? 'your winter, ' : ''}${isForecast(state.period) ? periodTitle(state.period, forecast).replace(/^Next/, 'the next') : state.period.kind === 'year' ? 'the whole year' : periodTitle(state.period, forecast)}`;
-  const note = barMessage ?? (isForecast(state.period) && forecast ? forecastFreshness(forecast) : null);
-  const winterMonths = monthsOfPeriod(state.period, forecast);
-  const bar = renderTimeBar({ period: state.period, forecast, note,
-    buttonLabel: yourWinter ? `Your winter, ${MONTH_SHORT[winterMonths[0] - 1]} to ${MONTH_SHORT[winterMonths.at(-1)! - 1]}` : undefined,
-    home: home ?? undefined, monthScores, dayScores, niceDayCount: scoreVerdict?.niceDayCount, countedDays: scoreVerdict?.countedDays, countBasis: scoreVerdict?.countBasis,
-    scorePlaceName: scorePlace?.name, pickerOpen, playing: Boolean(playing), stretchLabel,
-    togglePicker: () => { pickerOpen = !pickerOpen; tasteOpen = false; listOpen = false; if (pickerOpen && !isForecast(state.period)) void engine.prepareYear().then(render).catch(showProblem); render(); },
-    playYear: togglePlaying,
-  }, actions);
-  pickerSlot.replaceChildren(bar.picker);
-  const taste = toolButton('Your taste', tasteIcon, actions.toggleTaste, tasteOpen);
-  if (!tasteIsDefault) { taste.classList.add('changed'); taste.title = 'Your taste differs from the default'; }
-  const share = toolButton('Share', shareIcon, actions.toggleShare, shareOpen);
+  const status: AnswerLine | null = periodProblem
+    ? { text: periodProblem, warning: true }
+    : updatingForTaste && rankedPlaces.length ? null
+    : weatherLoading ? { text: 'Loading weather…', warning: false }
+    : !rankedPlaces.length ? { text: headlineText, warning: false } : null;
+  const yourWinter = isHomeWinter(state.period, home);
+  headline.set(
+    updatingForTaste ? 'Updating map for your taste…' : headlineContext(state.period, forecast, headlineRegion, yourWinter),
+    status ? null : placeNames(rankedPlaces, chooseRankedPlace),
+    status,
+    updatingForTaste,
+  );
+
+  // Top bar
+  const layerCtrl = buildLayerControl();
+  const tasteBtn = button(`${phone.matches ? 'icon-button' : 'button'}${tasteOpen ? ' selected' : ''}${!tasteIsDefault ? ' changed' : ''}`, '', actions.toggleTaste, 'Your taste');
+  if (phone.matches) tasteBtn.innerHTML = tasteIcon;
+  else tasteBtn.textContent = `Taste · ${profileWord}`;
+  tasteBtn.setAttribute('aria-pressed', String(tasteOpen));
+
+  const shareBtn = button(`${phone.matches ? 'icon-button' : 'button'}${shareOpen ? ' selected' : ''}`, '', actions.toggleShare, 'Share');
+  if (phone.matches) shareBtn.innerHTML = shareIcon;
+  else shareBtn.textContent = 'Share';
+
   if (phone.matches) {
-    topActions.replaceChildren(search.openButton, search.locateButton);
+    topActions.replaceChildren(search.openButton, layerCtrl, tasteBtn, shareBtn);
     topBar.replaceChildren(wordmark, topActions, search.field);
-    bottomBar.replaceChildren(...[el('div', 'bar-row', bar.timeButton, taste, share), headline.element, bar.note ?? homeNote(), bar.legend, bar.smallPrint].filter(node => node !== null));
   } else {
-    topActions.replaceChildren(search.field, search.locateButton, taste, share);
-    topBar.replaceChildren(wordmark, headline.element, topActions);
-    bottomBar.replaceChildren(el('div', 'bar-start', bar.timeButton, bar.note ?? homeNote()), el('div', 'bar-end', bar.legend, bar.smallPrint));
+    topActions.replaceChildren(layerCtrl, tasteBtn, shareBtn);
+    topBar.replaceChildren(wordmark, search.field, headline.element, topActions);
   }
+
+  // Floating map legend
+  const legendCaption = state.layer === 'nice'
+    ? (state.period.kind === 'forecast-day' ? 'City pills: day score (0–100) · click a band to filter' : `City pills: nice days out of ${daysInPeriod(state.period, forecast)} · click a band to filter`)
+    : undefined;
+  legendSlot.replaceChildren(renderMapLegend(state.layer, state.minimumBand, actions.setMinimumBand, legendCaption));
+
+  // Ranked places popover
   renderList();
 
-  if (state.place) {
-    const place = state.place;
-    const dayScores = state.period.kind === 'forecast' && verdict?.dayScores ? verdict.dayScores : forecast && isForecast(state.period)
-      ? Array.from({ length: forecast.days }, (_, day) => judge(place, { kind: 'forecast-day', day })?.meanScore ?? null) : null;
-    const monthScores = !isForecast(state.period)
-      ? Array.from({ length: 12 }, (_, index) => judge(place, { kind: 'month', month: (index + 1) as 1 })?.meanScore ?? null) : null;
-    const allNull = (scores: readonly (number | null)[] | null) => scores !== null && scores.every(score => score === null);
-    cardSlot.replaceChildren(renderCard({
-      place, details, verdict, taste: tasteFromSliders(state.sliders),
-      stretchLabel: `of ${stretchLabel}`,
-      homeComparison: home ? { place: home, verdict: judge(home, state.period) } : undefined,
-      regionalComparison: { place: regionalComparison(home), verdict: judge(regionalComparison(home), state.period) }, period: state.period, forecast, tasteIsDefault, loading: weatherLoading || engine.pointLoading(place.latitude, place.longitude), problem: periodProblem,
-      dayScores: allNull(dayScores) ? null : dayScores, monthScores: allNull(monthScores) ? null : monthScores, updating: updatingForTaste,
+  // Unified 1-to-3 place inspector
+  if (state.places.length > 0) {
+    const inspectedPlaces: InspectedPlaceView[] = state.places.map(place => ({
+      place,
+      verdict: judge(place),
+      forecastDays: engine.inspectPointForecast(place.latitude, place.longitude),
+      yearMonths: engine.inspectPointYear(place.latitude, place.longitude),
+      loading: weatherLoading || engine.pointLoading(place.latitude, place.longitude),
+    }));
+    inspectorPane.replaceChildren(renderInspector({
+      places: inspectedPlaces,
+      period: state.period,
+      forecast,
+      taste: tasteFromSliders(state.sliders),
+      expanded: state.expanded,
+      problem: periodProblem,
+      updating: updatingForTaste,
     }, actions));
   } else {
-    cardSlot.replaceChildren();
+    inspectorPane.replaceChildren();
   }
+
+  // Persistent bottom Time Rail
+  const note = barMessage ?? (isForecast(state.period) && forecast ? forecastFreshness(forecast) : null);
+  timeRailSlot.replaceChildren(renderTimeRail({
+    period: state.period,
+    forecast,
+    note,
+    homeLatitude: home?.latitude,
+    strips: buildRailStrips(),
+  }, actions));
+
+  // App state classes
   tastePanel.element.hidden = !tasteOpen;
   app.classList.toggle('taste-open', tasteOpen);
   app.classList.toggle('share-open', shareOpen);
-  app.classList.toggle('picker-open', pickerOpen);
   app.classList.toggle('list-open', listOpen);
-  app.classList.toggle('place-open', Boolean(state.place));
-  document.title = headlineText;
-  // The answer's labels keep clear of open panels, so they are placed again when a panel opens or closes.
-  const panels = `${pickerOpen} ${tasteOpen} ${listOpen} ${Boolean(state.place)} ${shareOpen}`;
+  app.classList.toggle('single-place', state.places.length === 1);
+  app.classList.toggle('comparing-places', state.places.length > 1);
+  app.classList.toggle('expanded-mode', state.expanded && state.places.length > 1);
+  document.title = state.places.length
+    ? `${state.places.map(p => p.name || 'Spot').join(' vs ')} · Nice Weather`
+    : headlineText || 'Nice Weather';
+
+  const panels = `${tasteOpen} ${listOpen} ${state.places.length} ${state.expanded} ${shareOpen}`;
   if (panels !== openPanels) {
     openPanels = panels;
-    requestAnimationFrame(() => { if (!weatherLoading && !shareOpen) labelCities(); });
+    requestAnimationFrame(() => {
+      if (!state.expanded) map.resize();
+      if (!weatherLoading && !shareOpen) labelCities();
+    });
   }
-}
-
-/** A yardstick for the map's numbers, the same wherever it appears: "Home: Athens, nice on 49 of 151 days." */
-function comparisonLine(label: string, place: Place, className = 'home-line'): HTMLElement | null {
-  const placeVerdict = judge(place, state.period);
-  if (!placeVerdict) return null;
-  const figures = state.period.kind === 'forecast-day'
-    ? `${Math.floor(placeVerdict.meanScore)} out of 100, ${placeVerdict.band}.`
-    : `nice on ${Math.round(placeVerdict.niceDayCount)} of ${placeVerdict.countedDays ?? daysInPeriod(state.period, forecast)} days.`;
-  return el('p', className, `${label}: `, button('inline-place', `${countryFlag(place)} ${place.name}`.trim(), () => actions.selectSearchResult(place)), `, ${figures}`);
-}
-
-/** Beside the time in a typical year: how the visitor's home does over the same stretch. */
-function homeNote(): HTMLElement | null {
-  return home && !isForecast(state.period) && !updatingForTaste ? comparisonLine('Home', home, 'bar-note') : null;
 }
 
 function rememberView(): void {
@@ -532,46 +743,39 @@ function rememberView(): void {
 
 function updateLink(): void {
   rememberView();
-  const link = withDesign(buildLink(state, map.getZoom()));
-  history.replaceState(null, '', link);
+  const next = withDesign(buildLink(state, map.getZoom()));
+  history.replaceState(null, '', next);
 }
 
+// Close dropdowns/panels on Escape or outside click
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || (event.target instanceof HTMLInputElement && event.target.type === 'search')) return;
   if (shareOpen) { actions.toggleShare(); return; }
-  else if (pickerOpen) pickerOpen = false;
-  else if (listOpen) listOpen = false;
-  else if (tasteOpen) tasteOpen = false;
-  else if (state.place) { actions.closePlace(); return; }
-  else return;
-  render();
+  if (layerMenuOpen) { layerMenuOpen = false; render(); return; }
+  if (tasteOpen) { tasteOpen = false; render(); return; }
+  if (listOpen) { listOpen = false; render(); return; }
+  if (state.expanded) { actions.setExpanded(false); return; }
+  if (state.places.length) { actions.clearPlaces(); }
 });
-
-// The map sits between the bars; the phone's bottom bar grows with its answer, so it is measured.
-let measurementFrame = 0;
-const measured = new ResizeObserver(() => {
-  cancelAnimationFrame(measurementFrame);
-  measurementFrame = requestAnimationFrame(() => {
-    document.documentElement.style.setProperty('--top-bar-height', `${topBar.offsetHeight}px`);
-    document.documentElement.style.setProperty('--bottom-bar-height', `${bottomBar.offsetHeight}px`);
-  });
+document.addEventListener('click', event => {
+  if (layerMenuOpen && !(event.target instanceof Node && (event.target as Element).closest?.('.layer-menu-wrap'))) {
+    layerMenuOpen = false;
+    render();
+  }
 });
-measured.observe(topBar);
-measured.observe(bottomBar);
 phone.addEventListener('change', render);
-const cardMeasured = new ResizeObserver(() => {
-  if (phone.matches && state.place && cardSlot.offsetHeight > 0) keepPlaceInView(state.place);
-});
-cardMeasured.observe(cardSlot);
 
-// ---------------------------------------------------------------- the map's events
+// ---------------------------------------------------------------- map events
 
 map.on('click', event => {
+  const addToCompare = event.originalEvent.shiftKey && state.places.length > 0 && state.places.length < 3;
   const city = map.queryRenderedFeatures(event.point, { layers: ['headline-labels', 'city-labels'] })[0];
   if (city?.geometry.type === 'Point') {
-    const {longitude, latitude} = city.properties;
-    actions.selectSearchResult({ name: city.properties.name, region: '', slug: city.properties.slug, latitude, longitude });
-  } else actions.selectPoint(event.lngLat.lat, event.lngLat.lng);
+    const { longitude, latitude } = city.properties;
+    actions.selectSearchResult({ name: city.properties.name, region: '', slug: city.properties.slug, latitude, longitude }, addToCompare);
+  } else {
+    actions.selectPoint(event.lngLat.lat, event.lngLat.lng, addToCompare);
+  }
 });
 for (const layer of ['headline-labels', 'city-labels']) {
   map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
@@ -582,7 +786,7 @@ map.on('zoomstart', event => { if (event.originalEvent) cameraChosen = true; });
 map.on('moveend', () => {
   listCandidates = null;
   rememberView();
-  if (state.place && !state.place.slug) updateLink();
+  if (state.places.length && !state.places[0].slug) updateLink();
   if (!weatherLoading) {
     labelCities();
     render();
@@ -593,7 +797,10 @@ map.on('idle', () => requestAnimationFrame(() => {
   const previous = JSON.stringify(rankedPlaces);
   const previousRegion = headlineRegion;
   updateHeadline();
-  if (previous !== JSON.stringify(rankedPlaces) || previousRegion !== headlineRegion) { labelCities(); render(); }
+  if (previous !== JSON.stringify(rankedPlaces) || previousRegion !== headlineRegion) {
+    labelCities();
+    render();
+  }
 }));
 map.on('zoomend', () => { if (!weatherLoading) labelCities(); });
 void weatherMap.citiesReady.then(() => {
@@ -601,7 +808,7 @@ void weatherMap.citiesReady.then(() => {
   if (!weatherLoading) render();
 });
 
-// ---------------------------------------------------------------- start
+// ---------------------------------------------------------------- boot
 
 window.niceWeatherShareCard = (width: number, height: number) => drawShareCard(width, height, shareContext());
 
@@ -613,27 +820,59 @@ void requestHome().then(async found => {
 }).catch(() => {});
 
 forecast = await fetchForecastIndex(dataUrl).catch(() => null);
-if (state.period.kind === 'forecast-day' && forecast) {
-  const day = state.period.date ? Math.round((Date.parse(`${state.period.date}T12:00:00Z`) - Date.parse(`${forecast.firstDate}T12:00:00Z`)) / 86_400_000) : state.period.day;
-  if (upcomingForecastDays(forecast).includes(day)) state = { ...state, period: datedForecastPeriod(forecast, day) };
-  else state = { ...state, period: { kind: 'forecast' } };
+if (forecast) {
+  if (state.period.kind === 'forecast-day') {
+    const day = state.period.date ? Math.round((Date.parse(`${state.period.date}T12:00:00Z`) - Date.parse(`${forecast.firstDate}T12:00:00Z`)) / 86_400_000) : state.period.day;
+    if (upcomingForecastDays(forecast).includes(day)) state = { ...state, period: datedForecastPeriod(forecast, day) };
+    else state = { ...state, period: { kind: 'forecast' } };
+  } else if (state.period.kind === 'forecast-days' && state.period.firstDate && state.period.lastDate) {
+    const d0 = Math.round((Date.parse(`${state.period.firstDate}T12:00:00Z`) - Date.parse(`${forecast.firstDate}T12:00:00Z`)) / 86_400_000);
+    const d1 = Math.round((Date.parse(`${state.period.lastDate}T12:00:00Z`) - Date.parse(`${forecast.firstDate}T12:00:00Z`)) / 86_400_000);
+    if (d0 >= 0 && d1 < forecast.days && d0 <= d1) state = { ...state, period: datedForecastRange(forecast, d0, d1) };
+    else state = { ...state, period: { kind: 'forecast' } };
+  }
 }
+
 render();
 void engine.setTaste(tasteFromSliders(state.sliders)).catch(showProblem);
 void applyPeriod();
-if (state.period.kind === 'forecast-day') updateLink();
+if (state.layer !== 'nice') void engine.setMapLayer(state.layer).catch(showProblem);
+
+async function resolveExtraSlugs(slugs: readonly string[], restoreExpanded: boolean): Promise<void> {
+  for (const raw of slugs) {
+    if (state.places.length >= 3) break;
+    if (raw.startsWith('@')) {
+      const m = /^@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(raw);
+      if (m) addOrSelectPlace({ name: '', region: '', latitude: Number(m[1]), longitude: Number(m[2]), slug: null }, true);
+    } else {
+      const found = await resolveSlug(raw).catch(() => null);
+      if (found) addOrSelectPlace(found, true);
+    }
+  }
+  if (restoreExpanded && state.places.length > 1) {
+    state = { ...state, expanded: true };
+    render();
+  } else if (state.places.length > 1 && !state.expanded) {
+    fitPlacesOnMap(state.places);
+  }
+}
 
 if (link.target?.kind === 'point') {
-  actions.selectPoint(link.target.latitude, link.target.longitude);
-} else if (restoreSavedView && saved.place) {
-  selectPlace(saved.place);
+  actions.selectPoint(link.target.latitude, link.target.longitude, false);
+  if (link.withSlugs.length) void resolveExtraSlugs(link.withSlugs, link.expanded);
+} else if (restoreSavedView && saved.places?.length) {
+  state = { ...state, places: saved.places.slice(0, 3) };
+  syncMapPins();
+  ensureInspectorRecords();
+  render();
 } else if (link.target?.kind === 'slug') {
   const place = await resolveSlug(link.target.slug).catch(() => null);
   if (place) {
     map.jumpTo({ center: [place.longitude, place.latitude], zoom: Math.max(map.getZoom(), 5) });
-    selectPlace(place);
+    addOrSelectPlace(place, false);
+    if (link.withSlugs.length) void resolveExtraSlugs(link.withSlugs, link.expanded);
   } else {
-    barMessage = { text: 'Place not found. Search for it, or choose it on the map.', warning: true };
+    barMessage = { text: 'Place not found. Search for it, or click the map.', warning: true };
     render();
   }
 }

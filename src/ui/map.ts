@@ -95,7 +95,7 @@ function style(colours: MapDesign): StyleSpecification {
           'text-size': ['interpolate', ['linear'], ['zoom'], 1, colours.labelSmall * colours.labelScale, 9, colours.labelLarge * colours.labelScale],
           'text-line-height': colours.labelLineHeight, 'text-max-width': colours.labelWidth,
           'text-variable-anchor': ['left', 'right', 'top', 'bottom'], 'text-radial-offset': colours.ringSize / 2 / colours.labelLarge,
-          'text-justify': 'auto', 'text-allow-overlap': true,
+          'text-justify': 'auto', 'text-allow-overlap': false,
         },
         paint: { 'text-color': colours.text, 'text-halo-color': colours.halo, 'text-halo-width': colours.labelHaloWidth },
       },
@@ -126,7 +126,9 @@ export type WeatherMap = Readonly<{
   theme: Theme;
   citiesReady: Promise<void>;
   loadRemainingCities(): Promise<void>;
-  /** Marks the chosen spot and writes its name beside it, with its number (nice days, or a single day's score) when known. */
+  /** Marks the chosen spot(s) (1–3) with rings and bold labels. */
+  showChosenPlaces(places: readonly ChosenPlace[]): void;
+  /** Convenience single-place wrapper. */
   showChosenPlace(place: ChosenPlace | null): void;
   /** All loaded cities, independent of basemap tile requests. */
   visibleCities(): CityPoint[];
@@ -150,7 +152,7 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
   const design = mapDesign();
   container.style.backgroundColor = design.sea;
   let cities: CityPoint[] = [];
-  let chosenPlace: ChosenPlace | null = null;
+  let chosenPlaces: readonly ChosenPlace[] = [];
   let previousLabels: {cities: readonly CityPoint[]; scores: ArrayLike<number>; niceCounts?: ArrayLike<number>; prioritySlugs: readonly string[]} | undefined;
   const fetchLabels = (file: string) => fetch(`/api/fine/${file}`).then(response => {
     if (!response.ok) throw new Error(`City labels: HTTP ${response.status}`);
@@ -256,15 +258,30 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
             cities.push(...rows.map(([name, slug, latitude, longitude, population]) => ({ name, slug, latitude, longitude, population })));
           }).catch(error => { console.error(error); });
         },
-        showChosenPlace(place) {
-          const changed = chosenPlace?.latitude !== place?.latitude || chosenPlace?.longitude !== place?.longitude || chosenPlace?.name !== place?.name;
-          chosenPlace = place;
-          const numbered = place && Number.isFinite(place.score) && Number.isFinite(place.displayedNumber);
+        showChosenPlaces(places) {
+          const changed = chosenPlaces.length !== places.length
+            || places.some((p, i) => chosenPlaces[i]?.latitude !== p.latitude || chosenPlaces[i]?.longitude !== p.longitude || chosenPlaces[i]?.name !== p.name);
+          chosenPlaces = places;
           (map.getSource('chosen-place') as GeoJSONSource).setData({
             type: 'FeatureCollection',
-            features: place ? [{ type: 'Feature', properties: { name: place.name, longitude: place.longitude, latitude: place.latitude, ...(numbered ? { countImage: countImage(place.score!, place.displayedNumber!) } : {}) }, geometry: { type: 'Point', coordinates: [place.longitude, place.latitude] } }] : [],
+            features: places.map(place => {
+              const numbered = Number.isFinite(place.score) && Number.isFinite(place.displayedNumber);
+              return {
+                type: 'Feature',
+                properties: {
+                  name: place.name,
+                  longitude: place.longitude,
+                  latitude: place.latitude,
+                  ...(numbered ? { countImage: countImage(place.score!, place.displayedNumber!) } : {}),
+                },
+                geometry: { type: 'Point', coordinates: [place.longitude, place.latitude] },
+              };
+            }),
           });
           if (changed && previousLabels) weatherMap.labelCities(previousLabels.cities, previousLabels.scores, previousLabels.niceCounts, previousLabels.prioritySlugs);
+        },
+        showChosenPlace(place) {
+          weatherMap.showChosenPlaces(place ? [place] : []);
         },
         visibleCities() { return cities; },
         labelledPlaces() {
@@ -301,7 +318,7 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
         },
         labelCities(cities, scores, niceCounts, prioritySlugs = []) {
           previousLabels = {cities, scores, niceCounts, prioritySlugs};
-          const isChosen = (city: CityPoint) => Boolean(chosenPlace && kilometresBetween(city, chosenPlace) < 1);
+          const isChosen = (city: CityPoint) => chosenPlaces.some(p => kilometresBetween(city, p) < 12);
           const fontSize = (design.labelSmall + (design.labelLarge - design.labelSmall) * Math.max(0, Math.min(1, (map.getZoom() - 1) / 8))) * design.labelScale;
           type LabelBox = {x: number; y: number; width: number; height: number};
           type Placement = {slug: string; point: maplibregl.Point; box: LabelBox; end: maplibregl.Point};
@@ -343,10 +360,12 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
             choices.sort((a, b) => Math.hypot(a.box.x - a.point.x, a.box.y - a.point.y) - Math.hypot(b.box.x - b.point.x, b.box.y - b.point.y));
             return [choices];
           });
-          // The chosen place's ring stays visible: no answer label or leader line may cover it.
-          const ringPoint = chosenPlace ? map.project([chosenPlace.longitude, chosenPlace.latitude]) : null;
-          const ring = ringPoint ? {x: ringPoint.x, y: ringPoint.y, width: design.ringSize / 2, height: design.ringSize / 2} : null;
-          const coversRing = (choice: Placement) => Boolean(ring && !insideBox(choice.point, ring)
+          // The chosen places' rings stay visible: no answer label or leader line may cover them.
+          const rings = chosenPlaces.map(p => {
+            const pt = map.project([p.longitude, p.latitude]);
+            return { x: pt.x, y: pt.y, width: design.ringSize / 2, height: design.ringSize / 2 };
+          });
+          const coversRing = (choice: Placement) => rings.some(ring => !insideBox(choice.point, ring)
             && (boxesOverlap(choice.box, ring) || (choice.point.dist(choice.end) > 0 && crossesBox(choice.point, choice.end, ring))));
           const placeLabels = (index: number, placed: Placement[], keepRingClear: boolean): Placement[] | null => {
             if (index === options.length) return placed;

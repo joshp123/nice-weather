@@ -6,7 +6,7 @@ const hostingRoot = fileURLToPath(new URL('.', import.meta.url));
 const webRoot = resolve(process.argv[2] || resolve(hostingRoot, '../../dist'));
 const outputRoot = resolve(process.argv[3] || resolve(hostingRoot, '../../output/sites'));
 const release = process.argv[4] ? JSON.parse(await readFile(resolve(process.argv[4]), 'utf8')) : null;
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff' };
 const assets = {};
 async function visit(directory, prefix = '') {
   for (const entry of await readdir(directory, { withFileTypes: true })) {

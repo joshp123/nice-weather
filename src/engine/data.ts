@@ -22,22 +22,27 @@ const seasons = { 'Dec-Feb': [12, 1, 2], 'Mar-May': [3, 4, 5], 'Jun-Aug': [6, 7,
 export const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
 const monthShortWords = monthWords.map(word => word.slice(0, 3));
 
+export function isForecastPeriod(period: Period): period is Extract<Period, { kind: 'forecast' | 'forecast-day' | 'forecast-days' }> {
+  return period.kind === 'forecast' || period.kind === 'forecast-day' || period.kind === 'forecast-days';
+}
+
 export function periodWord(period: Period): string {
   if (period.kind === 'forecast') return 'next-14-days';
   if (period.kind === 'forecast-day') return `day-${period.day}`;
+  if (period.kind === 'forecast-days') return `days-${period.firstDay}-${period.lastDay}`;
   const months = climateMonths(period);
   return months.length === 12 ? 'year' : months.length === 1 ? monthWords[months[0] - 1]
     : `${monthShortWords[months[0] - 1]}-${monthShortWords[months[months.length - 1] - 1]}`;
 }
 
-export function climateMonths(period: Exclude<Period, { kind: 'forecast' | 'forecast-day' }>): readonly Month[] {
+export function climateMonths(period: Exclude<Period, { kind: 'forecast' | 'forecast-day' | 'forecast-days' }>): readonly Month[] {
   if (period.kind === 'months') return Array.from({ length: (period.endMonth - period.startMonth + 12) % 12 + 1 }, (_, index) => ((period.startMonth - 1 + index) % 12 + 1) as Month);
   return period.kind === 'month' ? [period.month] : period.kind === 'season' ? seasons[period.season] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 }
 
-function forecastGroups(period: Extract<Period, { kind: 'forecast' | 'forecast-day' }>, forecast: Forecast): SampleGroup[] {
-  const firstDay = period.kind === 'forecast-day' ? period.day : 0;
-  const dayCount = period.kind === 'forecast-day' ? 1 : FORECAST_DAYS;
+function forecastGroups(period: Extract<Period, { kind: 'forecast' | 'forecast-day' | 'forecast-days' }>, forecast: Forecast): SampleGroup[] {
+  const firstDay = period.kind === 'forecast-day' ? period.day : period.kind === 'forecast-days' ? period.firstDay : 0;
+  const dayCount = period.kind === 'forecast-day' ? 1 : period.kind === 'forecast-days' ? Math.max(1, period.lastDay - period.firstDay + 1) : FORECAST_DAYS;
   const groups: SampleGroup[] = [];
   for (let day = firstDay; day < firstDay + dayCount; day++) {
     const date = new Date(`${forecast.firstDate}T12:00:00Z`);
@@ -97,6 +102,7 @@ export class WeatherData {
   }
 
   async scoreImage(period: Period): Promise<ScoreImage | null> {
+    if (period.kind === 'forecast-days') return null;
     let path: string;
     if (period.kind === 'forecast' || period.kind === 'forecast-day') {
       if (period.kind === 'forecast-day' && (!Number.isInteger(period.day) || period.day < 0 || period.day >= FORECAST_DAYS)) throw new RangeError(`Forecast day must be 0..${FORECAST_DAYS - 1}`);
@@ -190,8 +196,10 @@ export class WeatherData {
   /** Returns only resolved files; never starts a request or changes the selected period. */
   loaded(period: Period): PeriodData | null {
     let groups: SampleGroup[];
-    if (period.kind === 'forecast' || period.kind === 'forecast-day') {
-      if (!this.loadedForecast || (period.kind === 'forecast-day' && (!Number.isInteger(period.day) || period.day < 0 || period.day >= FORECAST_DAYS))) return null;
+    if (isForecastPeriod(period)) {
+      if (!this.loadedForecast) return null;
+      if (period.kind === 'forecast-day' && (!Number.isInteger(period.day) || period.day < 0 || period.day >= FORECAST_DAYS)) return null;
+      if (period.kind === 'forecast-days' && (period.firstDay < 0 || period.lastDay >= FORECAST_DAYS || period.firstDay > period.lastDay)) return null;
       groups = forecastGroups(period, this.loadedForecast);
     } else {
       const months = climateMonths(period);
@@ -199,13 +207,15 @@ export class WeatherData {
       groups = months.map(month => ({ records: this.loadedMonthlyRecords.get(month)!, firstDay: 0, dayCount: 8, month, weight: MONTH_DAYS[month - 1] / months.reduce((sum, month) => sum + MONTH_DAYS[month - 1], 0) }));
     }
     if (groups.some(group => !this.loadedOffsets.has(group.month))) return null;
-    return { groups, offsets: new Map(groups.map(group => [group.month, this.loadedOffsets.get(group.month)!])), sampleDays: groups.reduce((sum, group) => sum + group.dayCount, 0), totalDays: period.kind === 'forecast-day' ? 1 : period.kind === 'forecast' ? FORECAST_DAYS : climateMonths(period).reduce((sum, month) => sum + MONTH_DAYS[month - 1], 0) };
+    const totalDays = period.kind === 'forecast-day' ? 1 : period.kind === 'forecast-days' ? period.lastDay - period.firstDay + 1 : period.kind === 'forecast' ? FORECAST_DAYS : climateMonths(period).reduce((sum, month) => sum + MONTH_DAYS[month - 1], 0);
+    return { groups, offsets: new Map(groups.map(group => [group.month, this.loadedOffsets.get(group.month)!])), sampleDays: groups.reduce((sum, group) => sum + group.dayCount, 0), totalDays };
   }
 
   async load(period: Period): Promise<PeriodData> {
     let groups: SampleGroup[];
-    if (period.kind === 'forecast' || period.kind === 'forecast-day') {
+    if (isForecastPeriod(period)) {
       if (period.kind === 'forecast-day' && (!Number.isInteger(period.day) || period.day < 0 || period.day >= FORECAST_DAYS)) throw new RangeError(`Forecast day must be 0..${FORECAST_DAYS - 1}`);
+      if (period.kind === 'forecast-days' && (period.firstDay < 0 || period.lastDay >= FORECAST_DAYS || period.firstDay > period.lastDay)) throw new RangeError(`Forecast days must be within 0..${FORECAST_DAYS - 1}`);
       if (!this.forecast) {
         this.forecast = (async () => {
           const current = await this.forecastIndex();
@@ -213,8 +223,8 @@ export class WeatherData {
         })().then(forecast => { this.loadedForecast = forecast; return forecast; }).catch(error => { this.forecast = undefined; throw error; });
       }
       const index = await this.forecastIndex();
-      const firstDay = period.kind === 'forecast-day' ? period.day : 0;
-      const count = period.kind === 'forecast-day' ? 1 : FORECAST_DAYS;
+      const firstDay = period.kind === 'forecast-day' ? period.day : period.kind === 'forecast-days' ? period.firstDay : 0;
+      const count = period.kind === 'forecast-day' ? 1 : period.kind === 'forecast-days' ? period.lastDay - period.firstDay + 1 : FORECAST_DAYS;
       const months = new Set<Month>();
       for (let day = firstDay; day < firstDay + count; day++) {
         const date = new Date(`${index.firstDate}T12:00:00Z`);
@@ -232,7 +242,8 @@ export class WeatherData {
       }));
     }
     const offsets = new Map(await Promise.all(groups.map(async group => [group.month, await this.offsets(group.month)] as const)));
-    return { groups, offsets, sampleDays: groups.reduce((sum, group) => sum + group.dayCount, 0), totalDays: period.kind === 'forecast-day' ? 1 : period.kind === 'forecast' ? FORECAST_DAYS : climateMonths(period).reduce((sum, month) => sum + MONTH_DAYS[month - 1], 0) };
+    const totalDays = period.kind === 'forecast-day' ? 1 : period.kind === 'forecast-days' ? period.lastDay - period.firstDay + 1 : period.kind === 'forecast' ? FORECAST_DAYS : climateMonths(period).reduce((sum, month) => sum + MONTH_DAYS[month - 1], 0);
+    return { groups, offsets, sampleDays: groups.reduce((sum, group) => sum + group.dayCount, 0), totalDays };
   }
 }
 

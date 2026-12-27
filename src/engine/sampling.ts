@@ -1,8 +1,8 @@
 // Written by AI on 2026.10.17 by model gpt-6.1-sol.
 import { SCORE_THRESHOLDS } from '../../hosting/sites/score-bands.mjs';
-import { bandOf, decodeDay, judgeDay, type DayJudgement, type Taste } from './taste';
+import { bandOf, dayHourlyFeels, decodeDay, judgeDay, type DayJudgement, type Taste } from './taste';
 import type { Cells, PeriodData, SampleGroup } from './data';
-import type { Period, PointVerdict, TypicalWeather } from './index';
+import type { InspectedDay, Period, PointVerdict, TypicalWeather } from './index';
 import { SHIFT_LEVELS, SHIFT_MINIMUM, SHIFT_STEP } from './shaders';
 import { countDayScores } from '../../hosting/sites/day-counts.mjs';
 
@@ -98,7 +98,7 @@ export class PointSampler {
     const dayScores = points[0].verdict.dayScores!.map((_, day) => canonicalScore(average(point => point.dayScores![day])));
     const verdict = {
       meanScore, band: bandOf(meanScore), niceDayShare: average(point => point.niceDayShare), perfectDayShare: average(point => point.perfectDayShare), awfulDayShare: average(point => point.awfulDayShare),
-      ...countDayScores(dayScores, this.period.kind === 'forecast' || this.period.kind === 'forecast-day' ? 'forecast' : 'sample', this.dayWeights),
+      ...countDayScores(dayScores, this.period.kind === 'forecast' || this.period.kind === 'forecast-day' || this.period.kind === 'forecast-days' ? 'forecast' : 'sample', this.dayWeights),
       totalDays: this.data.totalDays, sampleDays: this.data.sampleDays, parts, typical,
     };
     this.cachedPoints.set(key, verdict);
@@ -138,7 +138,7 @@ export class PointSampler {
     const niceDayShare = shares[3], perfectDayShare = shares[5], awfulDayShare = Math.max(0, 1 - shares[1]);
     const verdict = {
       meanScore, band: bandOf(meanScore), niceDayShare, perfectDayShare, awfulDayShare,
-      ...countDayScores(dayScores.flatMap(scores => Array.from(scores, canonicalScore)), this.period.kind === 'forecast' || this.period.kind === 'forecast-day' ? 'forecast' : 'sample', this.dayWeights),
+      ...countDayScores(dayScores.flatMap(scores => Array.from(scores, canonicalScore)), this.period.kind === 'forecast' || this.period.kind === 'forecast-day' || this.period.kind === 'forecast-days' ? 'forecast' : 'sample', this.dayWeights),
       totalDays: this.data.totalDays, sampleDays: this.data.sampleDays, parts, typical,
     };
     this.cachedGridPoints.set(index, verdict);
@@ -164,4 +164,48 @@ export function typicalDayScore(shares: readonly number[]): number {
     return canonicalScore(Math.max(thresholds[index], thresholds[index] + (thresholds[index + 1] - thresholds[index]) * (shares[index] - 0.5) / (shares[index] - shares[index + 1])));
   }
   return 0;
+}
+
+/** Spatially interpolated daily records (10:00..21:00 hourly feels-like + physical values) for a point across `data.groups`. */
+export function inspectPeriodPoint(latitude: number, longitude: number, cells: Cells, data: PeriodData, taste: Taste): InspectedDay[] | null {
+  const footprint = mapPointWeights(latitude, longitude, index => [...data.offsets.values()].every(offsets => offsets[index] !== 255));
+  if (!footprint.length) return null;
+  const results: InspectedDay[] = [];
+  for (const group of data.groups) {
+    const offsets = data.offsets.get(group.month)!;
+    for (let sample = group.firstDay; sample < group.firstDay + group.dayCount; sample++) {
+      const hourlyFeels = new Array<number>(12).fill(0);
+      let sun14 = 0, shade15 = 0, shade21 = 0, dew = 0, rain = 0, wind = 0, sunny = 0, score = 0;
+      for (const point of footprint) {
+        const column = point.index % 1440, row = Math.floor(point.index / 1440);
+        const cell = cells.ordinals[clamp(Math.floor(row / 4), 0, 179) * 360 + Math.floor(column / 4)];
+        const feltOffset = (offsets[point.index] - 128) / 10;
+        const day = decodeDay(group.records.bytes, (cell * group.records.samples + sample) * 15);
+        const judgement = judgeDay(day, taste, feltOffset);
+        const hours = dayHourlyFeels(day, feltOffset);
+        const w = point.weight;
+        for (let h = 0; h < 12; h++) hourlyFeels[h] += hours[h] * w;
+        sun14 += (day.feelsInSun[2] + feltOffset) * w;
+        shade15 += (day.feelsInShade[1] + feltOffset) * w;
+        shade21 += (day.feelsInShade[3] + feltOffset) * w;
+        dew += day.dewPoint * w;
+        rain += day.rainMm * w;
+        wind += day.windKmh * w;
+        sunny += (day.sunnyHours / day.daylightHours) * w;
+        score += judgement.score * w;
+      }
+      results.push({
+        hourlyFeels,
+        feelsInSunAt14C: sun14,
+        feelsInShadeAt15C: shade15,
+        feelsInShadeAt21C: shade21,
+        dewPointC: dew,
+        rainMm: rain,
+        windKmh: wind,
+        sunnyShare: sunny,
+        score: canonicalScore(score),
+      });
+    }
+  }
+  return results;
 }

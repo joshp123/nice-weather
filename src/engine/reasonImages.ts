@@ -38,7 +38,8 @@ const sourceImages = new WeakMap<WeatherData, Map<string, Promise<ReasonImage>>>
 
 /** These two internal transport calls deliberately reuse WeatherData's run pin and release routing.
  * Keep them here while the integration is restricted to this file and the small engine hook. */
-export async function loadReasonImage(source: WeatherData, period: Period): Promise<ReasonImage> {
+export async function loadReasonImage(source: WeatherData, period: Period): Promise<ReasonImage | null> {
+  if (period.kind === 'forecast-days') return null;
   let path: string;
   if (period.kind === 'forecast' || period.kind === 'forecast-day') {
     if (period.kind === 'forecast-day' && (!Number.isInteger(period.day) || period.day < 0 || period.day >= FORECAST_DAYS)) throw new RangeError(`Forecast day must be 0..${FORECAST_DAYS - 1}`);

@@ -2,18 +2,34 @@
 import type { CustomLayerInterface, Map as MapLibreMap } from 'maplibre-gl';
 import type { BandName, DayJudgement, Taste } from './taste';
 import { BrowserWeatherEngine } from './weatherEngine';
-export { BANDS, DEFAULT_TASTE, SLIDERS, bandOf, tasteFromSliders } from './taste';
-export type { Taste, BandName, DayJudgement } from './taste';
+export { BANDS, DEFAULT_TASTE, SLIDERS, GENERAL_SLIDER_VALUES, CYCLING_SLIDER_VALUES, bandOf, tasteFromSliders, profileOfSliders } from './taste';
+export type { Taste, BandName, DayJudgement, ProfileId } from './taste';
 
 export type Month = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
 export type Season = 'Dec-Feb' | 'Mar-May' | 'Jun-Aug' | 'Sep-Nov';
 export type Period =
   | Readonly<{ kind: 'forecast-day'; day: number; date?: string }>
+  | Readonly<{ kind: 'forecast-days'; firstDay: number; lastDay: number; firstDate?: string; lastDate?: string }>
   | Readonly<{ kind: 'forecast' }>
   | Readonly<{ kind: 'month'; month: Month }>
   | Readonly<{ kind: 'season'; season: Season }>
   | Readonly<{ kind: 'months'; startMonth: Month; endMonth: Month }>
   | Readonly<{ kind: 'year' }>;
+
+export type MapLayer = 'nice' | 'why-not' | 'warmth' | 'evening' | 'rain' | 'wind' | 'humidity';
+
+export type InspectedDay = Readonly<{
+  /** Hourly felt temperature for local 10:00..21:00 (12 values). */
+  hourlyFeels: readonly number[];
+  feelsInSunAt14C: number;
+  feelsInShadeAt15C: number;
+  feelsInShadeAt21C: number;
+  dewPointC: number;
+  rainMm: number;
+  windKmh: number;
+  sunnyShare: number;
+  score: number;
+}>;
 export type Point = Readonly<{ latitude: number; longitude: number }>;
 /** Physical averages of the same shifted days used for the typical-day judgement. */
 export type TypicalWeather = Readonly<{
@@ -75,8 +91,20 @@ export interface WeatherEngine {
   setTaste(taste: Taste): Promise<RedrawTiming>;
   /** Default dials use named data; a changed taste loads year records without selecting a period. */
   prepareYear(): Promise<void>;
+  /** Loads the 14-day forecast records so any place can render hourly comfort charts and range bars. */
+  prepareForecast(): Promise<void>;
+  /** Loads the 12-month climate records so typical-year charts and historical ranges render immediately. */
+  prepareClimateRecords(): Promise<void>;
   /** Prefetch current-period records without changing the visible default map or taste. */
   prepareTaste(): Promise<void>;
+  /** Switches the visual map layer (Nice days, Limiting factor, or a single physical weather component). */
+  setMapLayer(layer: MapLayer): Promise<void>;
+  /** Dims map bands below `minimumBand` (0..5) when the visitor clicks a band in the legend; null clears the filter. */
+  setMinimumBand(minimumBand: number | null): void;
+  /** Decoded 14 forecast days for a point, shifted by its fine-grid temperature offset and scored for the active taste. */
+  inspectPointForecast(latitude: number, longitude: number): readonly InspectedDay[] | null;
+  /** Decoded 12 months × 8 sampled real days for a point, shifted by fine-grid offsets and scored for the active taste. */
+  inspectPointYear(latitude: number, longitude: number): readonly (readonly InspectedDay[])[] | null;
   /** Synchronous; default named climate cards load compact facts, other current-period cards load Worker judgements. Named numbers supply other-period dials. Changed tastes use loaded overview records. Returns null while pending or unavailable. */
   judgePoint(latitude: number, longitude: number, period?: Period): PointVerdict | null;
   /** A place's compact named numbers or Worker card facts have not arrived yet. */

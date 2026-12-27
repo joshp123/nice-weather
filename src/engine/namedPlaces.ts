@@ -25,7 +25,7 @@ export class NamedPlaces {
   }
 
   prepare(points: readonly Point[], period: Period): void {
-    if (this.destroyed) return;
+    if (this.destroyed || period.kind === 'forecast-days') return;
     const kind = period.kind === 'forecast' || period.kind === 'forecast-day' ? 'forecast' : 'climate';
     const missing = points.filter(point => {
       const key = `${point.latitude},${point.longitude}:${kind}`;
@@ -40,16 +40,18 @@ export class NamedPlaces {
   }
 
   pending(latitude: number, longitude: number, period: Period): boolean {
+    if (period.kind === 'forecast-days') return false;
     return !this.configurationReady || this.client.pending(latitude, longitude, period);
   }
 
   pendingJudgement(latitude: number, longitude: number, period: Period): boolean {
+    if (period.kind === 'forecast-days') return false;
     const key = `${latitude},${longitude}:${period.kind === 'forecast' || period.kind === 'forecast-day' ? 'forecast' : 'climate'}`;
     return this.pending(latitude, longitude, period) || this.enabled && this.requestedFacts.has(key) && !this.completedFacts.has(key);
   }
 
   numbers(latitude: number, longitude: number, period: Period): PointVerdict | null {
-    if (this.destroyed) return null;
+    if (this.destroyed || period.kind === 'forecast-days') return null;
     const row = this.client.find(latitude, longitude, period);
     if (!row) return null;
     const key = `${latitude},${longitude}:${JSON.stringify(period)}:${Boolean(row.months)}`;
@@ -61,7 +63,7 @@ export class NamedPlaces {
   }
 
   judge(latitude: number, longitude: number, period: Period): PointVerdict | null {
-    if (this.destroyed) return null;
+    if (this.destroyed || period.kind === 'forecast-days') return null;
     const key = `${latitude},${longitude}:${period.kind === 'forecast' || period.kind === 'forecast-day' ? 'forecast' : 'climate'}`;
     if (!this.requestedFacts.has(key)) {
       this.requestedFacts.add(key);

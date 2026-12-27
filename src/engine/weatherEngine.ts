@@ -1,18 +1,44 @@
 // Written by AI on 2026.10.17 by model gpt-6.1-sol.
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MapLibreMap } from 'maplibre-gl';
 import { bands } from '../palette';
-import type { EngineOptions, Period, Point, PointVerdict, RedrawTiming, WeatherEngine } from './index';
-import { DEFAULT_TASTE, type Taste } from './taste';
-import { WeatherData, type Cells, type PeriodData, type Records, type ScoreImage } from './data';
+import type { EngineOptions, InspectedDay, MapLayer, Period, Point, PointVerdict, RedrawTiming, WeatherEngine } from './index';
+import { COLD_GRADE_BY_FEELS_IN_SUN, DEFAULT_TASTE, EVENING_GRADE_BY_FEELS_AT_21, HEAT_GRADE_BY_FEELS_IN_SHADE, HUMIDITY_FACTOR_BY_DEW_POINT, RAIN_FACTOR_BY_MM, WIND_FACTOR_BY_KMH, decodeDay, readCurve, type Taste } from './taste';
+import { WeatherData, isForecastPeriod, type Cells, type PeriodData, type Records, type ScoreImage } from './data';
 import type { ReasonImage } from './reasonImages';
-import { PointSampler, readMapPoint } from './sampling';
+import { PointSampler, inspectPeriodPoint, readMapPoint } from './sampling';
 import { DefaultPlaces } from './defaultPlaces';
 import { NamedPlaces } from './namedPlaces';
 import { FineMap } from './fineMap';
 import { CELL_TEXTURE_WIDTH, SHIFT_LEVELS, fullscreenVertex, scoringFragment, resolveFragment, mapVertex, mapFragment } from './shaders';
 
 function periodKey(period: Period): string {
+  if (period.kind === 'forecast-days') return `forecast-days:${period.firstDay}:${period.lastDay}`;
   return period.kind === 'months' ? `months:${period.startMonth}:${period.endMonth}` : period.kind === 'month' ? `month:${period.month}` : period.kind === 'season' ? `season:${period.season}` : period.kind === 'forecast-day' ? `forecast-day:${period.day}` : period.kind;
+}
+
+const MUTED_BAND_HEX = '#d5dbe1e8';
+const LAYER_PALETTES: Record<Exclude<MapLayer, 'nice'>, readonly string[]> = {
+  // Cold, Hot, Rain, Wind, Muggy, Nice (mapped to score slots 0..5)
+  'why-not': ['#8fb5d9f0', '#ef9a6cf0', '#6d87d8f0', '#58b8b0f0', '#be84c7f0', '#f7c948f2'],
+  // Warmth 14:00 sun (°C): <8, 8-14, 14-18, 18-23, 23-28, >28
+  warmth: ['#5b7eb5f0', '#79a8d4f0', '#74c6c4f0', '#5cc68af0', '#f7c948f0', '#e87952f0'],
+  // Walk home 21:00 (°C): <6, 6-11, 11-15, 15-19, 19-24, >24
+  evening: ['#5472a8f0', '#79a8d4f0', '#74c6c4f0', '#5cc68af0', '#f7c948f0', '#e87952f0'],
+  // Rain (mm/day): <0.2, 0.2-0.5, 0.5-1.5, 1.5-3, 3-6, >6
+  rain: ['#f0eee8e8', '#c8e0f0f0', '#8bbbe2f0', '#5592d4f0', '#3968b8f0', '#2b408af0'],
+  // Wind (km/h): <8, 8-14, 14-20, 20-26, 26-34, >34
+  wind: ['#efe9d6f0', '#bfe0c8f0', '#7dc7a8f0', '#48a4a6f0', '#4b79b8f0', '#694e9af0'],
+  // Dew point (°C): <8, 8-13, 13-17, 17-20, 20-23, >23
+  humidity: ['#e8efe8f0', '#b5dec6f0', '#6dc598f0', '#e5cc68f0', '#e89056f0', '#c95252f0'],
+};
+
+function quantiseToScoreBand(value: number, thresholds: readonly [number, number, number, number, number]): number {
+  if (value < thresholds[0]) return 12;
+  if (value < thresholds[1]) return 25 + 15 * (value - thresholds[0]) / Math.max(0.01, thresholds[1] - thresholds[0]);
+  if (value < thresholds[2]) return 40 + 15 * (value - thresholds[1]) / Math.max(0.01, thresholds[2] - thresholds[1]);
+  if (value < thresholds[3]) return 55 + 15 * (value - thresholds[2]) / Math.max(0.01, thresholds[3] - thresholds[2]);
+  if (value < thresholds[4]) return 70 + 15 * (value - thresholds[3]) / Math.max(0.01, thresholds[4] - thresholds[3]);
+  return Math.min(99, 85 + 14 * Math.min(1, (value - thresholds[4]) / Math.max(1, thresholds[4] - thresholds[3])));
 }
 
 type PendingFrame = { started: number; resolve: (timing: RedrawTiming) => void; reject: (error: Error) => void };
@@ -30,6 +56,11 @@ export class BrowserWeatherEngine implements WeatherEngine {
   private scoreImage?: ScoreImage;
   private imageTexture?: WebGLTexture;
   private uploadedImage?: ScoreImage;
+  private mapLayer: MapLayer = 'nice';
+  private minimumBand: number | null = null;
+  private layerImage?: ScoreImage;
+  private layerTexture?: WebGLTexture;
+  private uploadedLayerImage?: ScoreImage;
   private displayedGrid?: { texture: WebGLTexture; scale: number; round: boolean };
   private gpuRevision = -1;
   private recordRequest?: Promise<{ cells: Cells; data: PeriodData }>;
@@ -90,9 +121,13 @@ export class BrowserWeatherEngine implements WeatherEngine {
     };
   }
 
-  private isClimate(period: Period = this.period): boolean { return period.kind !== 'forecast' && period.kind !== 'forecast-day'; }
+  private isClimate(period: Period = this.period): boolean { return !isForecastPeriod(period); }
 
-  get loading(): boolean { return this.loadState || (this.isDefaultTaste() && this.defaultPlaces.loading(this.period)); }
+  private usesPrecomputedImage(): boolean {
+    return this.isDefaultTaste() && this.period.kind !== 'forecast-days' && this.mapLayer === 'nice';
+  }
+
+  get loading(): boolean { return this.loadState || (this.usesPrecomputedImage() && this.defaultPlaces.loading(this.period)); }
 
   get recordProgress(): number | null { return this.source.recordProgress; }
 
@@ -124,10 +159,11 @@ export class BrowserWeatherEngine implements WeatherEngine {
     this.periodError = undefined;
     this.hasPeriod = true;
     this.period = { ...period };
-    this.fineMap.setPeriod(this.period, this.isDefaultTaste());
+    this.fineMap.setPeriod(this.period, this.usesPrecomputedImage());
     this.data = undefined;
     this.sampler = undefined;
     this.scoreImage = undefined;
+    this.layerImage = undefined;
     this.recordRequest = undefined;
     this.revision++;
     this.map.triggerRepaint();
@@ -140,22 +176,74 @@ export class BrowserWeatherEngine implements WeatherEngine {
     if (!this.isDefaultTaste()) await Promise.all([this.source.cells, this.source.load({ kind: 'year' })]);
   }
 
+  async prepareForecast(): Promise<void> {
+    const [cells] = await Promise.all([this.source.cells, this.source.load({ kind: 'forecast' })]);
+    this.cells = cells;
+  }
+
+  async prepareClimateRecords(): Promise<void> {
+    this.yearRequested = true;
+    const [cells] = await Promise.all([this.source.cells, this.source.load({ kind: 'year' })]);
+    this.cells = cells;
+  }
+
+  async setMapLayer(layer: MapLayer): Promise<void> {
+    if (this.mapLayer === layer) return;
+    this.mapLayer = layer;
+    this.layerImage = undefined;
+    this.fineMap.setPeriod(this.period, this.usesPrecomputedImage());
+    if (!this.hasPeriod) return;
+    this.revision++;
+    this.map.triggerRepaint();
+    if (layer === 'nice' && this.usesPrecomputedImage() && this.scoreImage) {
+      await this.requestFrame();
+      return;
+    }
+    this.setLoading(true);
+    await this.displayPeriod(this.periodRequest);
+  }
+
+  setMinimumBand(minimumBand: number | null): void {
+    const next = minimumBand === null ? null : Math.max(0, Math.min(5, Math.floor(minimumBand)));
+    if (this.minimumBand === next) return;
+    this.minimumBand = next;
+    this.map.triggerRepaint();
+  }
+
+  inspectPointForecast(latitude: number, longitude: number): readonly InspectedDay[] | null {
+    if (!this.cells || this.destroyed) return null;
+    const data = this.source.loaded({ kind: 'forecast' });
+    if (!data) return null;
+    return inspectPeriodPoint(latitude, longitude, this.cells, data, this.taste);
+  }
+
+  inspectPointYear(latitude: number, longitude: number): readonly (readonly InspectedDay[])[] | null {
+    if (!this.cells || this.destroyed) return null;
+    const data = this.source.loaded({ kind: 'year' });
+    if (!data) return null;
+    const flat = inspectPeriodPoint(latitude, longitude, this.cells, data, this.taste);
+    if (!flat || flat.length !== 96) return null;
+    return Array.from({ length: 12 }, (_, m) => flat.slice(m * 8, m * 8 + 8));
+  }
+
   async prepareTaste(): Promise<void> {
     if (this.hasPeriod) await Promise.all([this.periodRecords(), this.requestedCalendar()]);
   }
 
   setTaste(taste: Taste): Promise<RedrawTiming> {
     this.taste = { ...taste };
-    this.fineMap.setPeriod(this.period, this.isDefaultTaste());
+    this.fineMap.setPeriod(this.period, this.usesPrecomputedImage());
     this.notifyLoading();
     this.periodError = undefined;
     this.periodSamplers.clear();
+    this.layerImage = undefined;
     if (!this.hasPeriod) return Promise.resolve({ milliseconds: 0, period: this.period, revision: this.revision });
-    if (this.isDefaultTaste()) {
+    if (this.usesPrecomputedImage()) {
       this.data = undefined;
       this.sampler = undefined;
     } else if (this.cells && this.data) {
       this.sampler = new PointSampler(this.cells, this.data, this.period, this.taste);
+      if (this.mapLayer !== 'nice') this.layerImage = this.buildLayerImage(this.cells, this.data, this.mapLayer);
       return this.requestFrame();
     }
     this.revision++;
@@ -177,30 +265,32 @@ export class BrowserWeatherEngine implements WeatherEngine {
   }
 
   private async displayPeriod(request: number): Promise<RedrawTiming> {
-    const defaultTaste = this.isDefaultTaste();
+    const precomputed = this.usesPrecomputedImage();
     try {
-      if (defaultTaste) {
+      if (precomputed) {
         const image = this.scoreImage ?? await this.source.scoreImage(this.period);
         if (request !== this.periodRequest || this.destroyed) return { milliseconds: 0, period: this.period, revision: this.revision };
-        if (!this.isDefaultTaste()) return this.displayPeriod(request);
+        if (!this.usesPrecomputedImage()) return this.displayPeriod(request);
         if (!image) throw new Error('The default weather map is unavailable for this period');
         this.scoreImage = image;
+        this.layerImage = undefined;
         this.data = undefined;
         this.sampler = undefined;
       } else {
         const [{ cells, data }] = await Promise.all([this.periodRecords(), this.requestedCalendar()]);
         if (request !== this.periodRequest || this.destroyed) return { milliseconds: 0, period: this.period, revision: this.revision };
-        if (this.isDefaultTaste()) return this.displayPeriod(request);
+        if (this.usesPrecomputedImage()) return this.displayPeriod(request);
         this.cells = cells;
         this.data = data;
         this.sampler = new PointSampler(cells, data, this.period, this.taste);
         this.periodSamplers.set(periodKey(this.period), this.sampler);
+        this.layerImage = this.mapLayer === 'nice' ? undefined : this.buildLayerImage(cells, data, this.mapLayer);
       }
       this.setLoading(false);
       return await this.requestFrame();
     } catch (error) {
       if (request !== this.periodRequest || this.destroyed) return { milliseconds: 0, period: this.period, revision: this.revision };
-      if (defaultTaste !== this.isDefaultTaste()) return this.displayPeriod(request);
+      if (precomputed !== this.usesPrecomputedImage()) return this.displayPeriod(request);
       this.periodError = error as Error;
       this.setLoading(false);
       for (const frame of this.pending.splice(0)) frame.reject(error as Error);
@@ -208,10 +298,91 @@ export class BrowserWeatherEngine implements WeatherEngine {
     }
   }
 
+  private buildLayerImage(cells: Cells, data: PeriodData, layer: Exclude<MapLayer, 'nice'>): ScoreImage {
+    // Compute cell-level means first (N ~ 22k cells, < 5 ms), then apply fine-grid temperature offsets on 1440 × 601 land pixels.
+    const cellCount = cells.count;
+    const sun14 = new Float32Array(cellCount);
+    const shade15 = new Float32Array(cellCount);
+    const eve21 = new Float32Array(cellCount);
+    const rain = new Float32Array(cellCount);
+    const wind = new Float32Array(cellCount);
+    const dew = new Float32Array(cellCount);
+    for (const group of data.groups) {
+      const w = group.weight / group.dayCount;
+      const samples = group.records.samples;
+      const bytes = group.records.bytes;
+      for (let cell = 0; cell < cellCount; cell++) {
+        let s14 = 0, sh15 = 0, e21 = 0, rn = 0, wn = 0, dw = 0;
+        for (let d = group.firstDay; d < group.firstDay + group.dayCount; d++) {
+          const day = decodeDay(bytes, (cell * samples + d) * 15);
+          s14 += day.feelsInSun[2];
+          sh15 += day.feelsInShade[1];
+          e21 += day.feelsInShade[3];
+          rn += day.rainMm;
+          wn += day.windKmh;
+          dw += day.dewPoint;
+        }
+        sun14[cell] += s14 * w;
+        shade15[cell] += sh15 * w;
+        eve21[cell] += e21 * w;
+        rain[cell] += rn * w;
+        wind[cell] += wn * w;
+        dew[cell] += dw * w;
+      }
+    }
+    const offsetArrays = data.groups.map(group => ({ bytes: data.offsets.get(group.month)!, weight: group.weight }));
+    const out = new Uint8Array(1440 * 721).fill(255);
+    const taste = this.taste;
+    for (let row = 0; row <= 600; row++) {
+      const cellRow = Math.min(179, row >> 2) * 360;
+      const rowStart = row * 1440;
+      for (let col = 0; col < 1440; col++) {
+        const idx = rowStart + col;
+        let offset = 0;
+        let sea = false;
+        for (let g = 0; g < offsetArrays.length; g++) {
+          const b = offsetArrays[g].bytes[idx];
+          if (b === 255) { sea = true; break; }
+          offset += ((b - 128) * 0.1) * offsetArrays[g].weight;
+        }
+        if (sea) continue;
+        const cell = cells.ordinals[cellRow + (col >> 2)];
+        let encoded = 0;
+        if (layer === 'warmth') encoded = quantiseToScoreBand(sun14[cell] + offset, [8, 14, 18, 23, 28]);
+        else if (layer === 'evening') encoded = quantiseToScoreBand(eve21[cell] + offset, [6, 11, 15, 19, 24]);
+        else if (layer === 'rain') encoded = quantiseToScoreBand(rain[cell], [0.2, 0.5, 1.5, 3, 6]);
+        else if (layer === 'wind') encoded = quantiseToScoreBand(wind[cell], [8, 14, 20, 26, 34]);
+        else if (layer === 'humidity') encoded = quantiseToScoreBand(dew[cell], [8, 13, 17, 20, 23]);
+        else {
+          // Limiting factor: 0 Cold, 1 Hot, 2 Rain, 3 Wind, 4 Muggy, 5 Nice
+          const cScore = Math.min(readCurve(COLD_GRADE_BY_FEELS_IN_SUN, sun14[cell] + offset - taste.warmShift), readCurve(EVENING_GRADE_BY_FEELS_AT_21, eve21[cell] + offset - taste.eveningShift));
+          const hScore = readCurve(HEAT_GRADE_BY_FEELS_IN_SHADE, shade15[cell] + offset + taste.heatShift);
+          const rScore = readCurve(RAIN_FACTOR_BY_MM, rain[cell] * taste.rainScale) * 100;
+          const wScore = readCurve(WIND_FACTOR_BY_KMH, wind[cell] - taste.windShift) * 100;
+          const mScore = readCurve(HUMIDITY_FACTOR_BY_DEW_POINT, dew[cell] - taste.humidityShift) * 100;
+          const minScore = Math.min(cScore, hScore, rScore, wScore, mScore);
+          if (minScore >= 60) encoded = 92;
+          else if (cScore === minScore) encoded = 12;
+          else if (hScore === minScore) encoded = 32;
+          else if (rScore === minScore) encoded = 47;
+          else if (wScore === minScore) encoded = 62;
+          else encoded = 77;
+        }
+        out[idx] = Math.max(0, Math.min(100, Math.round(encoded)));
+      }
+    }
+    return { bytes: out };
+  }
+
+  private activeBandColours(): number[] {
+    const raw = this.mapLayer === 'nice' ? bands.map(b => b.colour) : LAYER_PALETTES[this.mapLayer];
+    return raw.flatMap((hex, idx) => premultipliedRgba(this.minimumBand !== null && idx < this.minimumBand ? MUTED_BAND_HEX : hex));
+  }
+
   judgePoint(latitude: number, longitude: number, period?: Period): PointVerdict | null {
     if (this.loadState || this.destroyed) return null;
     const selectedPeriod = period ?? this.period;
-    if (this.isDefaultTaste()) {
+    if (this.isDefaultTaste() && selectedPeriod.kind !== 'forecast-days' && this.mapLayer === 'nice') {
       if (this.isClimate(selectedPeriod) && this.fineMap.loadingAtZoom) return null;
       if (this.isClimate(selectedPeriod) && this.fineMap.activeAtZoom) {
         if (!this.namedPointIndices([{latitude, longitude}]).length) return this.defaultPlaces.judge(latitude, longitude, selectedPeriod, true);
@@ -255,7 +426,7 @@ export class BrowserWeatherEngine implements WeatherEngine {
   }
 
   scorePoints(points: readonly Point[], scope?: 'all'): Float32Array {
-    if (this.isDefaultTaste()) {
+    if (this.usesPrecomputedImage()) {
       if (this.isClimate() && this.fineMap.activeAtZoom) {
         const scores = this.overviewScores(points);
         points.forEach((point, index) => {
@@ -288,11 +459,11 @@ export class BrowserWeatherEngine implements WeatherEngine {
   }
 
   private overviewScores(points: readonly Point[]): Float32Array {
-    if (this.isDefaultTaste() && this.scoreImage && !this.data && !this.destroyed) {
+    if (this.usesPrecomputedImage() && this.scoreImage && !this.data && !this.destroyed) {
       return Float32Array.from(points, point => readMapPoint(this.scoreImage!.bytes, point.latitude, point.longitude));
     }
     const gl = this.gl;
-    if (!this.data || !gl || !this.fineScores || this.gpuRevision !== this.revision || this.drawnRevision !== this.revision || this.destroyed) {
+    if (!this.data || this.mapLayer !== 'nice' || !gl || !this.fineScores || this.gpuRevision !== this.revision || this.drawnRevision !== this.revision || this.destroyed) {
       return Float32Array.from(points, point => this.sampler?.judge(point.latitude, point.longitude)?.meanScore ?? NaN);
     }
     this.readScores();
@@ -313,13 +484,13 @@ export class BrowserWeatherEngine implements WeatherEngine {
   countPoints(points: readonly Point[], scope?: 'all'): Float32Array {
     const counts = new Float32Array(points.length * 3).fill(NaN);
     const visible = this.namedPointIndices(points, scope);
-    if (this.isDefaultTaste()) this.namedPlaces.prepare(visible.map(index => points[index]), this.period);
+    if (this.usesPrecomputedImage()) this.namedPlaces.prepare(visible.map(index => points[index]), this.period);
     if (this.sampler && !this.destroyed) visible.forEach(ordinal => {
       const point = points[ordinal];
       const verdict = this.sampler!.judge(point.latitude, point.longitude);
       if (verdict) counts.set([verdict.niceDayCount, verdict.perfectDayCount, verdict.awfulDayCount], ordinal * 3);
     });
-    if (this.isDefaultTaste()) visible.forEach(index => {
+    if (this.usesPrecomputedImage()) visible.forEach(index => {
       const point = points[index];
       const named = this.namedPlaces.numbers(point.latitude, point.longitude, this.period);
       if (named) counts.set([named.niceDayCount, named.perfectDayCount, named.awfulDayCount], index * 3);
@@ -466,7 +637,8 @@ export class BrowserWeatherEngine implements WeatherEngine {
 
   private render(input: CustomRenderMethodInput): void {
     if (!this.gl || !this.programs || !this.quad || this.destroyed) return;
-    const image = this.isDefaultTaste() && !this.data ? this.scoreImage : undefined;
+    const customLayer = this.mapLayer !== 'nice' ? this.layerImage : undefined;
+    const image = customLayer ?? (this.usesPrecomputedImage() && !this.data ? this.scoreImage : undefined);
     const ready = Boolean(image || this.cells && this.data);
     if (!ready && !this.displayedGrid) return;
     const gl = this.gl;
@@ -477,11 +649,20 @@ export class BrowserWeatherEngine implements WeatherEngine {
     for (const [capability] of states) gl.disable(capability);
     const needsRecount = ready && this.drawnRevision !== this.revision;
     try {
-      if (this.data && this.gpuRevision !== this.revision) {
+      if (this.data && !customLayer && this.gpuRevision !== this.revision) {
         this.recount();
         this.gpuRevision = this.revision;
       }
-      if (image && this.uploadedImage !== image) {
+      if (customLayer && this.uploadedLayerImage !== customLayer) {
+        gl.activeTexture(gl.TEXTURE0);
+        this.layerTexture ??= this.texture(gl.TEXTURE_2D);
+        gl.bindTexture(gl.TEXTURE_2D, this.layerTexture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 1440, 721, 0, gl.RED, gl.UNSIGNED_BYTE, customLayer.bytes);
+        this.uploadedLayerImage = customLayer;
+      } else if (!customLayer && image && this.uploadedImage !== image) {
         gl.activeTexture(gl.TEXTURE0);
         this.imageTexture ??= this.texture(gl.TEXTURE_2D);
         gl.bindTexture(gl.TEXTURE_2D, this.imageTexture);
@@ -497,13 +678,18 @@ export class BrowserWeatherEngine implements WeatherEngine {
       if (states.find(([capability]) => capability === gl.DEPTH_TEST)?.[1]) gl.enable(gl.DEPTH_TEST);
       const program = this.programs.map;
       gl.useProgram(program);
-      if (ready) this.displayedGrid = { texture: image ? this.imageTexture! : this.fineScores!, scale: image ? 255 : 1, round: Boolean(image) };
+      if (ready) {
+        this.displayedGrid = customLayer
+          ? { texture: this.layerTexture!, scale: 255, round: true }
+          : { texture: image ? this.imageTexture! : this.fineScores!, scale: image ? 255 : 1, round: Boolean(image) };
+      }
       const grid = this.displayedGrid!;
+      const activeColours = this.activeBandColours();
       this.bindTexture(program, 'u_grid', 0, gl.TEXTURE_2D, grid.texture);
       gl.uniform1f(gl.getUniformLocation(program, 'u_grid_scale'), grid.scale);
       gl.uniform1i(gl.getUniformLocation(program, 'u_round_scores'), grid.round ? 1 : 0);
       gl.uniformMatrix4fv(gl.getUniformLocation(program, 'u_matrix'), false, input.defaultProjectionData.mainMatrix);
-      gl.uniform4fv(gl.getUniformLocation(program, 'u_band_colours'), bands.flatMap(band => premultipliedRgba(band.colour)));
+      gl.uniform4fv(gl.getUniformLocation(program, 'u_band_colours'), activeColours);
       gl.uniform4fv(gl.getUniformLocation(program, 'u_land_colour'), this.landColour);
       gl.uniform1f(gl.getUniformLocation(program, 'u_edge_pixels'), this.edgePixels);
       gl.uniform1f(gl.getUniformLocation(program, 'u_overview_smoothing'), 1 - Math.min(1, Math.max(0, (this.map.getZoom() - 2.5) / 2.5)));
@@ -515,7 +701,7 @@ export class BrowserWeatherEngine implements WeatherEngine {
         gl.uniform1f(gl.getUniformLocation(program, 'u_world_offset'), worldOffset);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
-      this.fineMap.render(gl, input, bands.flatMap(band => premultipliedRgba(band.colour)), this.landColour, this.edgePixels);
+      if (this.mapLayer === 'nice') this.fineMap.render(gl, input, activeColours, this.landColour, this.edgePixels);
       if (needsRecount) {
         this.drawnRevision = this.revision;
         this.completeFrame(this.pending.splice(0), this.revision, this.period);

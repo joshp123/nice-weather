@@ -58,13 +58,28 @@ export type Slider = Readonly<{
 }>;
 
 export const SLIDERS: readonly Slider[] = [
-  { id: 'perfectFrom', label: 'Warm enough from', unit: '°C feels-like in the sun', min: 17, max: 29, step: 0.5, default: 23, toTaste: v => ({ warmShift: v - 23 }) },
-  { id: 'tooHotFrom', label: 'Too hot from', unit: '°C feels-like in the shade', min: 22, max: 36, step: 0.5, default: 28, toTaste: v => ({ heatShift: 28 - v }) },
-  { id: 'walkHome', label: 'Walk home at 21:00 is perfect from', unit: '°C feels-like', min: 10, max: 26, step: 0.5, default: 19, toTaste: v => ({ eveningShift: v - 19 }) },
-  { id: 'humidity', label: 'Humidity halves a day at', unit: '°C dew point', min: 16, max: 30, step: 0.5, default: 23, toTaste: v => ({ humidityShift: v - 23 }) },
-  { id: 'wind', label: 'Wind halves a day at', unit: 'km/h average', min: 25, max: 70, step: 1, default: 46, toTaste: v => ({ windShift: v - 46 }) },
-  { id: 'rain', label: 'Rain halves a day at', unit: 'mm, 10:00 to 21:00', min: 1, max: 20, step: 0.5, default: 4, toTaste: v => ({ rainScale: 4 / v }) },
+  { id: 'perfectFrom', label: 'Warm enough in sun', unit: '°C feels-like in the sun', min: 17, max: 29, step: 0.5, default: 23, toTaste: v => ({ warmShift: v - 23 }) },
+  { id: 'tooHotFrom', label: 'Too hot in shade', unit: '°C feels-like in the shade', min: 22, max: 36, step: 0.5, default: 28, toTaste: v => ({ heatShift: 28 - v }) },
+  { id: 'walkHome', label: 'Walk home at 21:00', unit: '°C feels-like', min: 10, max: 26, step: 0.5, default: 19, toTaste: v => ({ eveningShift: v - 19 }) },
+  { id: 'rain', label: 'Rain', unit: 'mm, 10:00 to 21:00', min: 1, max: 20, step: 0.5, default: 4, toTaste: v => ({ rainScale: 4 / v }) },
+  { id: 'wind', label: 'Wind', unit: 'km/h average', min: 20, max: 70, step: 1, default: 46, toTaste: v => ({ windShift: v - 46 }) },
+  { id: 'humidity', label: 'Dew point', unit: '°C dew point', min: 14, max: 30, step: 0.5, default: 23, toTaste: v => ({ humidityShift: v - 23 }) },
 ];
+
+export type ProfileId = 'general' | 'cycling' | 'custom';
+export const GENERAL_SLIDER_VALUES: Readonly<Record<Slider['id'], number>> = {
+  perfectFrom: 23, tooHotFrom: 28, walkHome: 19, rain: 4, wind: 46, humidity: 23,
+};
+export const CYCLING_SLIDER_VALUES: Readonly<Record<Slider['id'], number>> = {
+  perfectFrom: 22, tooHotFrom: 28, walkHome: 18, rain: 1.5, wind: 28, humidity: 22,
+};
+
+export function profileOfSliders(values: Readonly<Record<Slider['id'], number>>): ProfileId {
+  const matches = (target: Readonly<Record<Slider['id'], number>>) => SLIDERS.every(s => values[s.id] === target[s.id]);
+  if (matches(GENERAL_SLIDER_VALUES)) return 'general';
+  if (matches(CYCLING_SLIDER_VALUES)) return 'cycling';
+  return 'custom';
+}
 
 export function tasteFromSliders(values: Readonly<Record<Slider['id'], number>>): Taste {
   return SLIDERS.reduce<Taste>((taste, slider) => ({ ...taste, ...slider.toTaste(values[slider.id]) }), DEFAULT_TASTE);
@@ -118,6 +133,17 @@ export function judgeDay(day: Day, taste: Taste, feltOffset = 0): DayJudgement {
   const humidityFactor = readCurve(HUMIDITY_FACTOR_BY_DEW_POINT, day.dewPoint - taste.humidityShift);
   const sunFactor = readCurve(SUN_FACTOR_BY_SUNNY_SHARE, day.sunnyHours / day.daylightHours);
   return { score: warmth * rainFactor * windFactor * humidityFactor * sunFactor, warmth, evening, rainFactor, windFactor, humidityFactor, sunFactor };
+}
+
+export function dayHourlyFeels(day: Day, feltOffset = 0): number[] {
+  const result: number[] = [];
+  for (let hour = 0; hour <= 11; hour++) {
+    const sun = hourly(day.feelsInSun, SUN_HOURS, hour) + feltOffset;
+    const shade = hourly(day.feelsInShade, SHADE_HOURS, hour) + feltOffset;
+    // Shade governs after daylight ends (evening walk home) or once shade exceeds 28 °C; otherwise sun.
+    result.push(hour >= day.daylightHours ? shade : shade > 28 ? shade : sun);
+  }
+  return result;
 }
 
 export function decodeDay(record: Uint8Array, offset: number): Day {

@@ -1,20 +1,24 @@
-// Written by AI on 2026.10.17 by model Claude Fable 5.1.
-// Everything a visitor can do. main.ts implements these; the components only call them.
-import type { Period } from '../engine';
+// Written by AI on 2026.10.17 by model Claude Fable 5.1; updated on 2026.12.27 by model Gemini 4 Neon.
+// Everything a visitor can do. main.ts implements these; the UI primitives only call them.
+import type { MapLayer, Period, ProfileId } from '../engine';
 import type { SearchResult } from './api';
 import type { SliderId } from './state';
 
 export type Actions = Readonly<{
   setPeriod(period: Period): void;
-  /** While a slider is dragged: the map redraws, the link waits. */
   setSlider(id: SliderId, value: number): void;
-  /** When the drag ends: the link updates. */
   commitSliders(): void;
+  setProfile(profile: ProfileId): void;
   resetSliders(): void;
-  selectPoint(latitude: number, longitude: number): void;
-  selectSearchResult(result: SearchResult): void;
+  setLayer(layer: MapLayer): void;
+  setMinimumBand(band: number | null): void;
+  selectPoint(latitude: number, longitude: number, addToComparison?: boolean): void;
+  selectSearchResult(result: SearchResult, addToComparison?: boolean): void;
+  startAddPlace(): void;
+  removePlace(index: number): void;
+  clearPlaces(): void;
+  setExpanded(expanded: boolean): void;
   locate(): void;
-  closePlace(): void;
   toggleTaste(): void;
   toggleShare(): void;
 }>;

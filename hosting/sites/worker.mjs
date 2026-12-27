@@ -314,6 +314,11 @@ const MONTH_ABBREVIATIONS = MONTH_WORDS.map(word => word.slice(0, 3));
 function periodFromWord(word) {
   if (word === 'next-14-days') return { word, kind: 'forecast', when: 'over the next 14 days' };
   if (/^\d{4}-\d{2}-\d{2}$/.test(word) && !Number.isNaN(Date.parse(`${word}T12:00:00Z`))) return { word, kind: 'forecast', date: word, when: `on ${new Date(`${word}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}` };
+  const dateRange = /^(\d{4}-\d{2}-\d{2})-to-(\d{4}-\d{2}-\d{2})$/.exec(word);
+  if (dateRange && !Number.isNaN(Date.parse(`${dateRange[1]}T12:00:00Z`)) && !Number.isNaN(Date.parse(`${dateRange[2]}T12:00:00Z`))) {
+    const fmt = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+    return { word, kind: 'forecast', firstDate: dateRange[1], lastDate: dateRange[2], when: `from ${fmt(dateRange[1])} to ${fmt(dateRange[2])}` };
+  }
   const month = MONTH_WORDS.indexOf(word);
   if (month >= 0) return { word, kind: 'climate', months: [month + 1], when: `in ${word[0].toUpperCase()}${word.slice(1)}` };
   const run = word.split('-');
@@ -328,6 +333,13 @@ function periodFromWord(word) {
 }
 
 async function datedPeriod(bucket, period) {
+  if (period?.firstDate && period?.lastDate) {
+    const forecast = await cachedJson(bucket, 'v6/forecast/current.json', 0);
+    if (!forecast) return null;
+    const firstDay = Math.round((Date.parse(`${period.firstDate}T12:00:00Z`) - Date.parse(`${forecast.firstDate}T12:00:00Z`)) / 86400000);
+    const lastDay = Math.round((Date.parse(`${period.lastDate}T12:00:00Z`) - Date.parse(`${forecast.firstDate}T12:00:00Z`)) / 86400000);
+    return firstDay >= 0 && lastDay < forecast.days && firstDay <= lastDay ? { ...period, firstDay, lastDay } : { word: 'next-14-days', kind: 'forecast', when: 'over the next 14 days' };
+  }
   if (!period?.date) return period;
   const forecast = await cachedJson(bucket, 'v6/forecast/current.json', 0);
   if (!forecast) return null;

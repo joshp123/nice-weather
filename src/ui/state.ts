@@ -1,12 +1,10 @@
-// Written by AI on 2026.10.17 by model Claude Fable 5.1.
-// What the visitor is looking at, and the link that reopens it.
-//   /                      the world, next 14 days
-//   /july                  the world in July
-//   /portugal/lisbon/july  a place and a period
-//   /@38.72,-9.14,6z       any point, with the map zoom
-//   ?perfectFrom=21        a slider moved from its default
+// Written by AI on 2026.10.17 by model Claude Fable 5.1; updated on 2026.12.27 by model Gemini 4 Neon.
+// What the visitor is looking at, and the link that reopens it:
+//   /                                              the world, next 14 days
+//   /nov-mar                                       the world, November to March
+//   /spain/playa-de-las-americas/2026-12-28..2027-01-03?with=morocco/agadir,spain/las-palmas
 import { DEFAULT_PERIOD, periodFromWord, periodWord, samePeriod } from './periods';
-import { SLIDERS, type Period } from '../engine';
+import { SLIDERS, type MapLayer, type Period } from '../engine';
 
 export type SliderId = (typeof SLIDERS)[number]['id'];
 export type SliderValues = Readonly<Record<SliderId, number>>;
@@ -16,7 +14,14 @@ export type Camera = Readonly<{ center: readonly [number, number]; zoom: number 
 export type AppState = Readonly<{
   period: Period;
   sliders: SliderValues;
-  place: Place | null;
+  /** Up to 3 pinned places (index 0 is the primary place; 2 or 3 places activate comparison). */
+  places: readonly Place[];
+  /** Whether the 2-to-3 place comparison fills the screen or stays docked beside the live map. */
+  expanded: boolean;
+  /** Which map layer is drawn. */
+  layer: MapLayer;
+  /** Optional click-to-filter minimum band index (0..5) on the legend; null shows all bands. */
+  minimumBand: number | null;
 }>;
 
 export const DEFAULT_SLIDERS: SliderValues = Object.fromEntries(SLIDERS.map(slider => [slider.id, slider.default])) as SliderValues;
@@ -30,7 +35,16 @@ export type LinkTarget =
   | Readonly<{ kind: 'point'; latitude: number; longitude: number; zoom: number | null }>
   | null;
 
-export type ParsedLink = Readonly<{ period: Period | null; sliders: Partial<SliderValues>; target: LinkTarget }>;
+const VALID_LAYERS = new Set<MapLayer>(['nice', 'why-not', 'warmth', 'evening', 'rain', 'wind', 'humidity']);
+
+export type ParsedLink = Readonly<{
+  period: Period | null;
+  sliders: Partial<SliderValues>;
+  target: LinkTarget;
+  withSlugs: readonly string[];
+  expanded: boolean;
+  layer: MapLayer | null;
+}>;
 
 export function parseLink(url: URL): ParsedLink {
   const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
@@ -55,37 +69,45 @@ export function parseLink(url: URL): ParsedLink {
     const value = Number(raw);
     if (Number.isFinite(value)) sliders[slider.id] = Math.min(slider.max, Math.max(slider.min, value));
   }
-  return { period, sliders, target };
+  const withParam = url.searchParams.get('with') ?? '';
+  const withSlugs = withParam.split(',').map(s => s.trim()).filter(Boolean).slice(0, 2);
+  const rawLayer = url.searchParams.get('layer') as MapLayer | null;
+  const layer = rawLayer && VALID_LAYERS.has(rawLayer) ? rawLayer : null;
+  const expanded = url.searchParams.get('view') === 'full';
+  return { period, sliders, target, withSlugs, expanded, layer };
 }
 
 export function buildLink(state: AppState, zoom: number): string {
   const word = samePeriod(state.period, DEFAULT_PERIOD) ? '' : periodWord(state.period);
+  const primary = state.places[0] ?? null;
   let path = '/';
-  if (state.place?.slug) path = `/${state.place.slug}`;
-  else if (state.place) path = `/@${state.place.latitude},${state.place.longitude},${zoom.toFixed(zoom % 1 ? 1 : 0)}z`;
+  if (primary?.slug) path = `/${primary.slug}`;
+  else if (primary) path = `/@${primary.latitude},${primary.longitude},${zoom.toFixed(zoom % 1 ? 1 : 0)}z`;
   if (word) path = path === '/' ? `/${word}` : `${path}/${word}`;
   const query = new URLSearchParams();
+  const extras = state.places.slice(1).map(p => p.slug ?? `@${p.latitude.toFixed(2)},${p.longitude.toFixed(2)}`);
+  if (extras.length) query.set('with', extras.join(','));
+  if (state.expanded && state.places.length > 1) query.set('view', 'full');
+  if (state.layer !== 'nice') query.set('layer', state.layer);
   for (const slider of SLIDERS) if (state.sliders[slider.id] !== slider.default) query.set(slider.id, String(state.sliders[slider.id]));
   const search = query.toString();
   return search ? `${path}?${search}` : path;
 }
 
-// The last view, kept on this device so the map reopens where it was left (Josh: "remember my last view").
-// The camera is kept only once the visitor has moved the map; until then every visit frames the whole world.
-const SAVED_VIEW_KEY = 'nice-weather-view-v7';
-type SavedView = { period: string; camera: Camera | null; sliders?: SliderValues; place?: Place | null };
+const SAVED_VIEW_KEY = 'nice-weather-view-v8';
+type SavedView = { period: string; camera: Camera | null; sliders?: SliderValues; places?: Place[] };
 
-export function loadSavedView(): { period: Period | null; camera: Camera | null; sliders?: SliderValues; place?: Place | null } {
+export function loadSavedView(): { period: Period | null; camera: Camera | null; sliders?: SliderValues; places?: Place[] } {
   try {
     const saved = JSON.parse(localStorage.getItem(SAVED_VIEW_KEY) ?? 'null') as SavedView | null;
     if (!saved) return { period: null, camera: null };
-    return { period: periodFromWord(saved.period), camera: saved.camera, sliders: saved.sliders, place: saved.place };
+    return { period: periodFromWord(saved.period), camera: saved.camera, sliders: saved.sliders, places: saved.places };
   } catch {
     return { period: null, camera: null };
   }
 }
 
 export function saveView(state: AppState, camera: Camera | null): void {
-  const saved: SavedView = { period: periodWord(state.period), camera, sliders: state.sliders, place: state.place };
+  const saved: SavedView = { period: periodWord(state.period), camera, sliders: state.sliders, places: [...state.places] };
   try { localStorage.setItem(SAVED_VIEW_KEY, JSON.stringify(saved)); } catch { /* Private browsing can disable storage. */ }
 }

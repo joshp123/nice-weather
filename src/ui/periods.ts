@@ -16,7 +16,7 @@ const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 export const DEFAULT_PERIOD: Period = { kind: 'forecast' };
 
 export function isForecast(period: Period): boolean {
-  return period.kind === 'forecast' || period.kind === 'forecast-day';
+  return period.kind === 'forecast' || period.kind === 'forecast-day' || period.kind === 'forecast-days';
 }
 
 export function samePeriod(a: Period, b: Period): boolean {
@@ -28,6 +28,7 @@ export function periodWord(period: Period): string {
   switch (period.kind) {
     case 'forecast': return 'next-14-days';
     case 'forecast-day': return period.date ?? `day-${period.day}`;
+    case 'forecast-days': return period.firstDate && period.lastDate ? `${period.firstDate}-to-${period.lastDate}` : `days-${period.firstDay}-${period.lastDay}`;
     case 'month': return MONTH_NAMES[period.month - 1].toLowerCase();
     case 'season': return period.season.toLowerCase();
     case 'months': return `${MONTH_SHORT[period.startMonth - 1].toLowerCase()}-${MONTH_SHORT[period.endMonth - 1].toLowerCase()}`;
@@ -39,6 +40,14 @@ export function periodFromWord(word: string): Period | null {
   if (word === 'next-14-days') return { kind: 'forecast' };
   if (word === 'year') return { kind: 'year' };
   if (/^\d{4}-\d{2}-\d{2}$/.test(word)) return { kind: 'forecast-day', day: 0, date: word };
+  const dateRange = /^(\d{4}-\d{2}-\d{2})(?:-to-|\.\.)(\d{4}-\d{2}-\d{2})$/.exec(word);
+  if (dateRange) return { kind: 'forecast-days', firstDay: 0, lastDay: 6, firstDate: dateRange[1], lastDate: dateRange[2] };
+  const dayRange = /^days-(\d+)-(\d+)$/.exec(word);
+  if (dayRange) {
+    const firstDay = Math.max(0, Math.min(13, Number(dayRange[1])));
+    const lastDay = Math.max(firstDay, Math.min(13, Number(dayRange[2])));
+    return firstDay === lastDay ? { kind: 'forecast-day', day: firstDay } : { kind: 'forecast-days', firstDay, lastDay };
+  }
   const month = MONTH_NAMES.findIndex(name => name.toLowerCase() === word);
   if (month >= 0) return { kind: 'month', month: (month + 1) as Month };
   const season = SEASONS.find(name => name.toLowerCase() === word);
@@ -63,6 +72,30 @@ export function datedForecastPeriod(forecast: ForecastIndex, day: number): Perio
   const date = forecastDate(forecast, day);
   const word = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   return { kind: 'forecast-day', day, date: word };
+}
+
+export function datedForecastRange(forecast: ForecastIndex, firstDay: number, lastDay: number): Period {
+  const start = Math.max(0, Math.min(forecast.days - 1, firstDay));
+  const end = Math.max(start, Math.min(forecast.days - 1, lastDay));
+  if (start === 0 && end === forecast.days - 1) return { kind: 'forecast' };
+  if (start === end) return datedForecastPeriod(forecast, start);
+  const iso = (d: number) => {
+    const dt = forecastDate(forecast, d);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
+  return { kind: 'forecast-days', firstDay: start, lastDay: end, firstDate: iso(start), lastDate: iso(end) };
+}
+
+export function shortDateLabel(forecast: ForecastIndex, day: number): string {
+  const date = forecastDate(forecast, day);
+  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+export function forecastWindow(period: Period, forecast: ForecastIndex | null): readonly [number, number] {
+  const maxDay = (forecast?.days ?? 14) - 1;
+  if (period.kind === 'forecast-day') return [period.day, period.day];
+  if (period.kind === 'forecast-days') return [Math.max(0, period.firstDay), Math.min(maxDay, period.lastDay)];
+  return [0, maxDay];
 }
 
 function daysFromToday(date: Date, today = new Date()): number {
@@ -90,6 +123,7 @@ export function periodPhrase(period: Period, forecast: ForecastIndex | null): st
   switch (period.kind) {
     case 'forecast': return forecast && daysFromToday(forecastDate(forecast, 0)) !== 0 ? `in the ${forecast.days}-day forecast` : `in the next ${forecast?.days ?? 14} days`;
     case 'forecast-day': return forecast ? dayPhrase(forecast, period.day) : 'that day';
+    case 'forecast-days': return forecast ? `from ${shortDateLabel(forecast, period.firstDay)} to ${shortDateLabel(forecast, period.lastDay)}` : `across ${period.lastDay - period.firstDay + 1} days`;
     case 'month': return `in ${MONTH_NAMES[period.month - 1]}`;
     case 'season': return `from ${SEASON_SENTENCE[period.season]}`;
     case 'months': return `from ${MONTH_NAMES[period.startMonth - 1]} to ${MONTH_NAMES[period.endMonth - 1]}`;
@@ -100,18 +134,19 @@ export function periodPhrase(period: Period, forecast: ForecastIndex | null): st
 /** The period as a title: "Next 14 days", "Sunday 19 October", "November", "December to February", "The whole year". */
 export function periodTitle(period: Period, forecast: ForecastIndex | null): string {
   switch (period.kind) {
-    case 'forecast': return forecast && daysFromToday(forecastDate(forecast, 0)) !== 0 ? `${forecast.days}-day forecast` : `Next ${forecast?.days ?? 14} days`;
+    case 'forecast': return forecast ? `${shortDateLabel(forecast, 0)} – ${shortDateLabel(forecast, forecast.days - 1)}` : 'Next 14 days';
     case 'forecast-day': {
       if (!forecast) return 'One day';
       const date = forecastDate(forecast, period.day);
       const difference = daysFromToday(date);
-      const long = date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+      const long = date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
       return difference === 0 ? `Today, ${long}` : difference === 1 ? `Tomorrow, ${long}` : long;
     }
+    case 'forecast-days': return forecast ? `${shortDateLabel(forecast, period.firstDay)} – ${shortDateLabel(forecast, period.lastDay)}` : `${period.lastDay - period.firstDay + 1} days`;
     case 'month': return MONTH_NAMES[period.month - 1];
     case 'season': return SEASON_SENTENCE[period.season];
-    case 'months': return `${MONTH_NAMES[period.startMonth - 1]} to ${MONTH_NAMES[period.endMonth - 1]}`;
-    case 'year': return 'The whole year';
+    case 'months': return `${MONTH_SHORT[period.startMonth - 1]} – ${MONTH_SHORT[period.endMonth - 1]}`;
+    case 'year': return 'Jan – Dec';
   }
 }
 
@@ -124,6 +159,7 @@ export function daysInPeriod(period: Period, forecast: ForecastIndex | null): nu
   switch (period.kind) {
     case 'forecast': return forecast?.days ?? 14;
     case 'forecast-day': return 1;
+    case 'forecast-days': return Math.max(1, period.lastDay - period.firstDay + 1);
     case 'month': return MONTH_DAYS[period.month - 1];
     case 'season': return SEASON_DAYS[period.season];
     case 'months': return monthsOfPeriod(period, forecast).reduce((days, month) => days + MONTH_DAYS[month - 1], 0);
@@ -158,10 +194,12 @@ export function monthsOfPeriod(period: Period, forecast: ForecastIndex | null): 
     case 'season': return { 'Dec-Feb': [12, 1, 2], 'Mar-May': [3, 4, 5], 'Jun-Aug': [6, 7, 8], 'Sep-Nov': [9, 10, 11] }[period.season] as Month[];
     case 'year': return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
     case 'forecast':
-    case 'forecast-day': {
+    case 'forecast-day':
+    case 'forecast-days': {
       if (!forecast) return [];
-      const first = forecastDate(forecast, period.kind === 'forecast-day' ? period.day : 0).getMonth() + 1;
-      const last = forecastDate(forecast, period.kind === 'forecast-day' ? period.day : forecast.days - 1).getMonth() + 1;
+      const [firstDay, lastDay] = forecastWindow(period, forecast);
+      const first = forecastDate(forecast, firstDay).getMonth() + 1;
+      const last = forecastDate(forecast, lastDay).getMonth() + 1;
       return first === last ? [first as Month] : [first as Month, last as Month];
     }
   }

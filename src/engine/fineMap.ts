@@ -30,7 +30,7 @@ export class FineMap {
 
   setPeriod(period:Period,defaultTaste:boolean):void {
     this.period=period;
-    this.enabled=defaultTaste&&period.kind!=='forecast'&&period.kind!=='forecast-day';
+    this.enabled=defaultTaste&&period.kind!=='forecast'&&period.kind!=='forecast-day'&&period.kind!=='forecast-days';
     this.prepare();
   }
 
@@ -91,7 +91,7 @@ export class FineMap {
   }
 
   numbers(latitude:number,longitude:number,period:Period=this.period):ReturnType<typeof fineMapNumbers>|undefined {
-    if(!this.activeAtZoom||period.kind==='forecast'||period.kind==='forecast-day')return undefined;
+    if(!this.activeAtZoom||period.kind==='forecast'||period.kind==='forecast-day'||period.kind==='forecast-days')return undefined;
     const address=fineMapTileAddress(latitude,longitude),entry=this.tiles.get(`${address.tileRow}-${address.tileColumn}`);
     return entry?.tile?fineMapPointNumbers(entry.tile,latitude,longitude,period):undefined;
   }
@@ -129,7 +129,7 @@ export class FineMap {
     gl.uniform4fv(uniform('u_land_colour'),landColour);
     gl.uniform1f(uniform('u_edge_pixels'),edgePixels);
     const monthDays=Array(12).fill(0);
-    if(this.period.kind==='forecast'||this.period.kind==='forecast-day')return;
+    if(this.period.kind==='forecast'||this.period.kind==='forecast-day'||this.period.kind==='forecast-days')return;
     const months=climateMonths(this.period);
     for(const month of months)monthDays[month-1]=MONTH_DAYS[month-1];
     const scorePeriod=months.join(',');

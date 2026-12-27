@@ -1,95 +1,144 @@
-/* Written by AI on 2026.10.18 by model claude opus 5.5, replacing the earlier token file.
-   Every design value of the interface. One grid, one control height, one panel, two weights, four sizes.
-   Colour means weather; everything else is paper, ink and hairlines. */
+/* Written by AI on 2026.12.27 by model Gemini 4 Neon.
+   Light-atlas design system: one grid, one sans family (Barlow), two weights, four sizes,
+   paper and ink for chrome, colour reserved for weather. */
 :root {
-  /* Fonts: Barlow for the interface; the brand face only for the wordmark. */
-  --font: 'Barlow', system-ui, sans-serif;
+  --font: 'Barlow', system-ui, -apple-system, sans-serif;
   --font-brand: 'Superclarendon', 'Rockwell', Georgia, serif;
-  --weight: 400; --weight-strong: 600; --weight-brand: 900; --brand-tracking: -.06em;
+  --weight: 400;
+  --weight-strong: 600;
+  --weight-bold: 700;
+  --weight-brand: 900;
+  --brand-tracking: -0.05em;
 
-  /* Size multiplier: 1, and 1.5 on the 57-inch ultrawide at full width. */
   --ui: 1;
 
-  /* Type scale: small, body, title, display. */
-  --size-small: calc(13px * var(--ui)); --size-body: calc(15px * var(--ui));
-  --size-title: calc(20px * var(--ui)); --size-display: calc(28px * var(--ui));
-  --line-small: calc(16px * var(--ui)); --line-body: calc(20px * var(--ui)); --line-title: calc(24px * var(--ui));
-  --wordmark-size: calc(40px * var(--ui));
+  /* Four type sizes */
+  --size-xs: calc(11.5px * var(--ui));
+  --size-small: calc(13px * var(--ui));
+  --size-body: calc(14.5px * var(--ui));
+  --size-title: calc(19px * var(--ui));
+  --size-display: calc(28px * var(--ui));
+  --wordmark-size: calc(28px * var(--ui));
 
-  /* The grid. Every edge sits on the outer margin or on another element's edge. */
-  --margin: calc(24px * var(--ui));
+  --line-small: calc(17px * var(--ui));
+  --line-body: calc(20px * var(--ui));
+  --line-title: calc(24px * var(--ui));
+
+  /* Grid & controls */
+  --margin: calc(16px * var(--ui));
   --gap: calc(8px * var(--ui));
-  --gutter: calc(24px * var(--ui));
-  --space-1: calc(4px * var(--ui)); --space-2: calc(8px * var(--ui)); --space-3: calc(12px * var(--ui));
-  --space-4: calc(16px * var(--ui)); --space-5: calc(24px * var(--ui));
-  --control: calc(40px * var(--ui));
-  --bar-padding: calc(12px * var(--ui));
+  --gutter: calc(14px * var(--ui));
+  --space-1: calc(4px * var(--ui));
+  --space-2: calc(8px * var(--ui));
+  --space-3: calc(12px * var(--ui));
+  --space-4: calc(16px * var(--ui));
+  --space-5: calc(20px * var(--ui));
+  --control: calc(36px * var(--ui));
+  --bar-padding: calc(10px * var(--ui));
   --bar-height: calc(var(--control) + var(--bar-padding) * 2);
-  --radius-control: calc(10px * var(--ui)); --radius-panel: calc(14px * var(--ui)); --radius-small: calc(3px * var(--ui)); --radius-round: 999px;
-  --rule: 1px; --focus-width: 2px;
+  --rail-height: calc(84px * var(--ui));
+  --radius-small: calc(4px * var(--ui));
+  --radius-control: calc(8px * var(--ui));
+  --radius-panel: calc(12px * var(--ui));
+  --radius-round: 999px;
+  --rule: 1px;
+  --focus-width: 2px;
 
-  /* Panels and their parts. */
-  --panel-width: calc(380px * var(--ui)); --list-width: calc(340px * var(--ui)); --picker-width: calc(440px * var(--ui));
-  --search-width: calc(260px * var(--ui));
+  /* Panels */
+  --panel-width: calc(390px * var(--ui));
+  --dock-compare-width: min(58vw, calc(820px * var(--ui)));
+  --taste-width: calc(340px * var(--ui));
+  --search-width: calc(220px * var(--ui));
   --panel-padding: calc(16px * var(--ui));
-  --swatch: calc(12px * var(--ui));
-  --miniature: calc(26px * var(--ui));
-  --badge: calc(56px * var(--ui));
-  --track: calc(6px * var(--ui)); --marker: calc(10px * var(--ui)); --marker-ring: calc(2px * var(--ui));
-  --dial-size: calc(208px * var(--ui)); --dial-month-size: calc(12px * var(--ui)); --dial-count-size: calc(32px * var(--ui));
-  --dial-unselected-opacity: .35; --dial-selection-width: 2.5px;
-  --calendar-cell: calc(48px * var(--ui));
-  --slider-thumb: calc(18px * var(--ui));
+  --slider-thumb: calc(16px * var(--ui));
   --poster-max-height: 72dvh;
 
-  /* Ink and paper, dark. */
-  --page: #131416; --surface: #131416; --raised: #ffffff10; --hover: #ffffff1c; --border: #ffffff1c;
-  --text: #f2f1ee; --muted: #a29f99; --selected-background: #f2f1ee; --selected-text: #131416;
-  --warning: #f2c14e; --shadow: 0 8px 24px #00000059; --overlay: #0b0c0de6;
-  --on-dark-band: #ffffff; --on-light-band: #121212;
+  /* Light atlas ink & paper */
+  --page: #ffffff;
+  --surface: #ffffff;
+  --surface-soft: #f3f5f8;
+  --raised: #f0f3f6;
+  --hover: #e5eaf0;
+  --border: #dfe5ec;
+  --border-strong: #c8d2dc;
+  --text: #0f2030;
+  --muted: #5a6a7a;
+  --selected-background: #102436;
+  --selected-text: #ffffff;
+  --warning: #b35c00;
+  --shadow: 0 8px 24px rgba(15, 32, 48, 0.12);
+  --overlay: rgba(247, 249, 251, 0.92);
+  --on-dark-band: #ffffff;
+  --on-light-band: #102030;
 
-  /* The six bands, #rrggbbaa: the alpha sets how strongly a band covers the land.
-     Bad bands are quiet (less colour, less cover) so the good places stand out; in the dark, Awful land still
-     stands 1.7 to 1 against the sea, so a northern winter does not lose its coastlines. */
-  --band-awful: #6b3043c0; --band-poor: #9a4338c4; --band-fair: #5f6a78b8;
-  --band-nice: #3b9edbe6; --band-beautiful: #49b56ee6; --band-perfect: #f5c542f0;
+  /* Semantic exception tints for range rows */
+  --tint-cold: #e9f2fb;
+  --tint-cold-text: #225c99;
+  --tint-wind: #fdf2dc;
+  --tint-wind-text: #995800;
+  --tint-warn: #fdece8;
+  --tint-warn-text: #b83b28;
+  --tint-good-text: #1c7c54;
+  --comfort-zone: #b5e6ce;
 
-  /* The base map. The sea is the paper. */
-  --map-land: #2b2e33; --map-sea: #131416; --map-state-border: #ffffff1f; --map-country-border: #ffffff4d;
-  --map-label: #f2f1ee; --map-label-halo: #131416e6;
+  /* Full six-band colour spectrum (Option 1B) */
+  --band-awful: #7c3f73f2;
+  --band-poor: #db6967f2;
+  --band-fair: #f2a964f2;
+  --band-nice: #4aa6dbf5;
+  --band-beautiful: #35be79f5;
+  --band-perfect: #f7c948f7;
+
+  /* Crisp Prussian-navy ocean, warm stone land base */
+  --map-land: #e6eaee;
+  --map-sea: #163d55;
+  --map-state-border: #0d223320;
+  --map-country-border: #0d223348;
+  --map-label: #ffffff;
+  --map-label-halo: #0f2536e0;
+
+  /* Map label geometry */
+  --map-label-scale: 1;
+  --map-label-small: 12;
+  --map-label-large: 14.5;
+  --map-label-line-height: 1.25;
+  --map-label-width: 9;
+  --map-label-padding: 12;
+  --map-label-halo-width: 1.6;
+  --map-state-width: 0.45;
+  --map-country-width-small: 0.5;
+  --map-country-width-large: 0.85;
+  --map-pointer-width: 1.4;
+  --map-pointer-opacity: 0.75;
+  --map-point-radius: 3.5;
+  --map-point-stroke: 2;
+  --map-count-height: 18;
+  --map-count-padding: 12;
+  --map-count-character-width: 7;
+  --map-count-font-size: 11.5;
+  --map-count-minimum-width: 24;
+  --map-ring-size: 36;
+  --map-ring-radius: 9;
+  --map-ring-outline-width: 6;
+  --map-ring-stroke-width: 3;
+  --map-ring-outline: #0f2536a0;
+  --map-ring-stroke: #ffffff;
+  --map-band-edge-pixels: 1.5;
 }
 
-@media (prefers-color-scheme: light) {
+@media (max-width: 720px) {
   :root {
-    --page: #fbfaf6; --surface: #fbfaf6; --raised: #1a19170b; --hover: #1a191714; --border: #1a19171f;
-    --text: #1a1917; --muted: #5d5a54; --selected-background: #1a1917; --selected-text: #fbfaf6;
-    --warning: #8a5d00; --shadow: 0 8px 24px #2a20141a; --overlay: #fbfaf6eb;
-    --band-awful: #7b2d3f80; --band-poor: #c25b4f99; --band-fair: #8e98a499;
-    --band-nice: #2f97d8e6; --band-beautiful: #3cae66e6; --band-perfect: #f0b429f0;
-    --map-land: #dcdcd7; --map-sea: #fbfaf6; --map-state-border: #1a191714; --map-country-border: #1a191738;
-    --map-label: #1a1917; --map-label-halo: #fbfaf6eb;
+    --margin: 10px;
+    --gutter: 8px;
+    --control: 36px;
+    --bar-padding: 8px;
+    --rail-height: 76px;
+    --wordmark-size: 24px;
+    --size-title: 17px;
+    --line-title: 21px;
   }
 }
 
-/* Map labels (pixels) and the count pills under city names. */
-:root {
-  --map-label-scale: 1;
-  --map-label-small: 12; --map-label-large: 15; --map-label-line-height: 1.3; --map-label-width: 9; --map-label-padding: 12; --map-label-halo-width: 1.5;
-  --map-state-width: .4; --map-country-width-small: .45; --map-country-width-large: .8;
-  --map-pointer-width: 1.5; --map-pointer-opacity: .8; --map-point-radius: 3.5; --map-point-stroke: 2;
-  --map-count-height: 18; --map-count-padding: 12; --map-count-character-width: 7; --map-count-font-size: 12; --map-count-minimum-width: 24;
-  --map-ring-size: 40; --map-ring-radius: 10; --map-ring-outline-width: 7; --map-ring-stroke-width: 3.5; --map-ring-outline: #00000073; --map-ring-stroke: #ffffff;
-  --map-band-edge-pixels: 1.75;
-}
-
-/* The phone: touch-sized controls and a narrower margin. */
-@media (max-width: 720px) {
-  :root { --margin: 12px; --gutter: 12px; --control: 44px; --bar-padding: 8px; --wordmark-size: 32px; --size-title: 18px; --line-title: 22px; }
-}
-
-/* A big screen shown at its native pixels (the 57-inch ultrawide at 7680 wide, a 4K screen at 100%): everything one and a
-   half times, so text is as big to the eye as on a laptop. The same ultrawide in its Retina mode (3840 wide at two pixels
-   to the point) already draws each point large, and keeps the laptop's sizes. */
 @media (min-width: 2560px) and (max-resolution: 1.5dppx), (min-width: 2560px) and (-webkit-max-device-pixel-ratio: 1.5) {
-  :root { --ui: 1.5; --map-label-scale: 1.5; }
+  :root { --ui: 1.35; --map-label-scale: 1.35; }
 }
