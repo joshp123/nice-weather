@@ -1,4 +1,4 @@
-// Written by AI on 2026.10.17 by model gpt-6.1-sol.
+// Written by AI on 2026.10.17 by model gpt-6.1-sol; optimised for 4-tap GPU bicubic B-spline and categorical rendering on 2026.12.27 by model Gemini 4 Neon.
 import { SCORE_THRESHOLDS } from '../../hosting/sites/score-bands.mjs';
 import { COLD_GRADE_BY_FEELS_IN_SUN, HEAT_GRADE_BY_FEELS_IN_SHADE, EVENING_GRADE_BY_FEELS_AT_21, RAIN_FACTOR_BY_MM, WIND_FACTOR_BY_KMH, HUMIDITY_FACTOR_BY_DEW_POINT, SUN_FACTOR_BY_SUNNY_SHARE, type Curve, BANDS, EVENING_WORTH_IN_HOURS } from './taste';
 
@@ -133,6 +133,40 @@ void main() {
   result=vec4(u_single_day ? singleScore : floor(typical*10000.0+0.5)/10000.0,shares[3],shares[5],max(0.0,1.0-shares[1]));
 }`;
 
+/** Precomputes fine-grid (delta, landMask) into a GL_LINEAR-filterable RG16F texture once per grid change. */
+export const prepFineFragment = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_grid;
+uniform float u_grid_scale;
+uniform bool u_round_scores;
+out vec2 outDelta;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  float v = texelFetch(u_grid, p, 0).r * u_grid_scale;
+  if (v > 100.5) { outDelta = vec2(0.0, 0.0); return; }
+  if (u_round_scores) v = floor(v);
+  ivec2 centre = min((p / 4) * 4 + ivec2(2), ivec2(1439, 600));
+  float c = texelFetch(u_grid, centre, 0).r * u_grid_scale;
+  if (u_round_scores) c = floor(c);
+  outDelta = vec2(v - c, 1.0);
+}`;
+
+/** Precomputes coarse 360x181 cell-centre (score, landMask) into a GL_LINEAR-filterable RG16F texture once per grid change. */
+export const prepCoarseFragment = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_grid;
+uniform float u_grid_scale;
+uniform bool u_round_scores;
+out vec2 outCoarse;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 src = ivec2(p.x * 4 + 2, min(p.y * 4 + 2, 720));
+  float v = texelFetch(u_grid, src, 0).r * u_grid_scale;
+  if (v > 100.5) { outCoarse = vec2(0.0, 0.0); return; }
+  if (u_round_scores) v = floor(v);
+  outCoarse = vec2(v, 1.0);
+}`;
+
 export const mapVertex = `#version 300 es
 uniform mat4 u_matrix;
 uniform float u_world_offset;
@@ -147,13 +181,30 @@ export const splineFunctions = `
 vec4 cubicBSplineWeights(float t) {
   float u = 1.0 - t;
   return vec4(u*u*u, 3.0*t*t*t-6.0*t*t+4.0, -3.0*t*t*t+3.0*t*t+3.0*t+1.0, t*t*t) / 6.0;
+}
+/** Exact 4x4 cubic B-spline evaluated with 4 hardware GL_LINEAR texture fetches (Sigg & Hadwiger 2005). */
+vec4 sampleBicubicLinear(sampler2D tex, vec2 coord, vec2 texSize) {
+  vec2 base = floor(coord);
+  vec2 f = coord - base;
+  vec4 wx = cubicBSplineWeights(f.x);
+  vec4 wy = cubicBSplineWeights(f.y);
+  float g0x = wx.x + wx.y;
+  float g1x = wx.z + wx.w;
+  float g0y = wy.x + wy.y;
+  float g1y = wy.z + wy.w;
+  float u0 = (base.x - 0.5 + wx.y / g0x) / texSize.x;
+  float u1 = (base.x + 1.5 + wx.w / g1x) / texSize.x;
+  float v0 = (base.y - 0.5 + wy.y / g0y) / texSize.y;
+  float v1 = (base.y + 1.5 + wy.w / g1y) / texSize.y;
+  return g0y * (g0x * texture(tex, vec2(u0, v0)) + g1x * texture(tex, vec2(u1, v0)))
+       + g1y * (g0x * texture(tex, vec2(u0, v1)) + g1x * texture(tex, vec2(u1, v1)));
 }`;
 
+/** Renders continuous score or physical layers with exact bicubic B-spline quality in 8 hardware texture fetches per pixel. */
 export const mapFragment = `#version 300 es
 precision highp float;
-uniform highp sampler2D u_grid;
-uniform float u_grid_scale;
-uniform bool u_round_scores;
+uniform highp sampler2D u_fine_delta;
+uniform highp sampler2D u_coarse_grid;
 uniform vec4 u_band_colours[6];
 uniform vec4 u_land_colour;
 uniform float u_edge_pixels;
@@ -161,41 +212,15 @@ uniform float u_overview_smoothing;
 in vec2 v_mercator;
 out vec4 fragColour;
 ${splineFunctions}
-vec2 sampleScoreSpline(vec2 cell, float spacing, bool subtractCellCentre) {
-  vec2 coarseCell = (cell - vec2(floor(spacing / 2.0))) / spacing;
-  ivec2 base = ivec2(floor(coarseCell));
-  vec4 wx = cubicBSplineWeights(fract(coarseCell.x));
-  vec4 wy = cubicBSplineWeights(fract(coarseCell.y));
-  vec2 weighted = vec2(0.0);
-  for (int row = 0; row < 4; row++) {
-    for (int column = 0; column < 4; column++) {
-      ivec2 position = ivec2(vec2(base + ivec2(column - 1, row - 1)) * spacing + vec2(floor(spacing / 2.0)));
-      position.x = (position.x % 1440 + 1440) % 1440;
-      position.y = clamp(position.y, 0, 720);
-      float value = texelFetch(u_grid, position, 0).r * u_grid_scale;
-      if (value > 100.5) continue;
-      if (u_round_scores) value = floor(value);
-      if (subtractCellCentre) {
-        ivec2 centre = min((position / 4) * 4 + ivec2(2), ivec2(1439, 600));
-        float centreScore = texelFetch(u_grid, centre, 0).r * u_grid_scale;
-        if (u_round_scores) centreScore = floor(centreScore);
-        value -= centreScore;
-      }
-      float weight = wx[column] * wy[row];
-      weighted += vec2(value, 1.0) * weight;
-    }
-  }
-  return weighted;
-}
 void main() {
   if (v_mercator.x < 0.0 || v_mercator.x > 1.0) discard;
   float latitude = degrees(atan(sinh(3.141592653589793 * (1.0 - 2.0 * v_mercator.y))));
   if (latitude < -60.0) discard;
   vec2 cell = vec2(v_mercator.x * 1440.0, (90.0 - latitude) * 4.0);
-  vec2 fineDetail = sampleScoreSpline(cell, 1.0, true);
+  vec2 fineDetail = sampleBicubicLinear(u_fine_delta, cell, vec2(1440.0, 721.0)).rg;
   if (fineDetail.y < 0.00001) discard;
-  vec2 cellLattice = sampleScoreSpline(cell, 4.0, false);
-  float score = cellLattice.x / cellLattice.y + fineDetail.x / fineDetail.y * (1.0 - u_overview_smoothing);
+  vec2 cellLattice = sampleBicubicLinear(u_coarse_grid, (cell - 2.0) * 0.25, vec2(360.0, 181.0)).rg;
+  float score = cellLattice.x / max(cellLattice.y, 0.00001) + fineDetail.x / fineDetail.y * (1.0 - u_overview_smoothing);
   float edgeWidth = max(fwidth(score) * u_edge_pixels, 0.02);
   vec4 colour = u_band_colours[0];
   float contour = 0.0;
@@ -205,6 +230,44 @@ void main() {
     colour = mix(colour, u_band_colours[band], smoothstep(-edgeWidth, edgeWidth, distanceToEdge));
     contour = max(contour, 1.0 - smoothstep(0.0, edgeWidth * 2.0, abs(distanceToEdge)));
   }
+  colour.rgb *= 1.0 - 0.14 * contour;
+  vec3 landComposite = colour.rgb + u_land_colour.rgb * (1.0 - colour.a);
+  fragColour = vec4(landComposite, 1.0);
+}`;
+
+/** Renders categorical layers (Limiting factor) by cubic-interpolating per-class indicator weights so boundaries
+ *  go directly from one reason to its neighbour without ever creating fake intermediate classes. */
+export const categoricalMapFragment = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_cat_a; // R=Cold, G=Hot, B=Rain, A=Wind
+uniform highp sampler2D u_cat_b; // R=Muggy, G=Nice, B=LandMask
+uniform vec4 u_band_colours[6];
+uniform vec4 u_land_colour;
+uniform float u_edge_pixels;
+in vec2 v_mercator;
+out vec4 fragColour;
+${splineFunctions}
+void main() {
+  if (v_mercator.x < 0.0 || v_mercator.x > 1.0) discard;
+  float latitude = degrees(atan(sinh(3.141592653589793 * (1.0 - 2.0 * v_mercator.y))));
+  if (latitude < -60.0) discard;
+  vec2 cell = vec2(v_mercator.x * 1440.0, (90.0 - latitude) * 4.0);
+  vec4 a = sampleBicubicLinear(u_cat_a, cell, vec2(1440.0, 721.0));
+  vec4 b = sampleBicubicLinear(u_cat_b, cell, vec2(1440.0, 721.0));
+  if (b.b < 0.00001) discard;
+  float w[6] = float[6](a.r, a.g, a.b, a.a, b.r, b.g);
+  int best = 0;
+  int second = 1;
+  if (w[1] > w[0]) { best = 1; second = 0; }
+  for (int i = 2; i < 6; i++) {
+    if (w[i] > w[best]) { second = best; best = i; }
+    else if (w[i] > w[second]) { second = i; }
+  }
+  float margin = (w[best] - w[second]) / b.b;
+  float edgeWidth = max(fwidth(margin) * u_edge_pixels, 0.025);
+  float blend = smoothstep(0.0, edgeWidth, margin);
+  vec4 colour = mix(u_band_colours[second], u_band_colours[best], 0.5 + 0.5 * blend);
+  float contour = (w[second] > 0.01) ? (1.0 - smoothstep(0.0, edgeWidth * 1.6, margin)) : 0.0;
   colour.rgb *= 1.0 - 0.14 * contour;
   vec3 landComposite = colour.rgb + u_land_colour.rgb * (1.0 - colour.a);
   fragColour = vec4(landComposite, 1.0);

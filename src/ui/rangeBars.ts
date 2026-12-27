@@ -1,5 +1,6 @@
 // Written by AI on 2026.12.27 by model Gemini 4 Neon.
-// Shared fixed-scale range bars with shaded taste comfort zones (Apple Weather / WeatherSpark / ECMWF grammar).
+// Shared fixed-scale range bars with an unmistakable two-colour grammar:
+// Green = inside your nice taste zone, Coral red = outside your nice taste zone, crisp cutoff tick = your setting.
 import type { InspectedDay, Taste } from '../engine';
 import { el } from './dom';
 
@@ -23,17 +24,17 @@ const ICONS: Record<RangeMetricId, string> = {
 export const RANGE_ROW_SPECS: readonly RangeRowSpec[] = [
   { id: 'sunShade', title: 'Sun / shade', subtitle: t => `Sun ≥ ${Math.round(23 + t.warmShift)}° · Shade ≤ ${Math.round(28 - t.heatShift)}°`, icon: ICONS.sunShade },
   { id: 'walkHome', title: 'Walk home', subtitle: t => `${Math.round(19 + t.eveningShift)}–${Math.round(28 - t.heatShift)}° at 21:00`, icon: ICONS.walkHome },
-  { id: 'rain', title: 'Rain', subtitle: () => 'Wet ≥ 0.5 mm', icon: ICONS.rain },
-  { id: 'wind', title: 'Wind', subtitle: t => `Up to ${Math.round(15 + t.windShift)} km/h`, icon: ICONS.wind },
-  { id: 'humidity', title: 'Dew point', subtitle: t => `Up to ${Math.round(16 + t.humidityShift)}°`, icon: ICONS.humidity },
+  { id: 'rain', title: 'Rain', subtitle: () => 'Dry < 0.5 mm', icon: ICONS.rain },
+  { id: 'wind', title: 'Wind', subtitle: t => `Calm ≤ ${Math.round(15 + t.windShift)} km/h`, icon: ICONS.wind },
+  { id: 'humidity', title: 'Dew point', subtitle: t => `Dry ≤ ${Math.round(16 + t.humidityShift)}°`, icon: ICONS.humidity },
 ];
 
 export type Distribution = Readonly<{
   center: number;
-  low: number; // full min (forecast) or 10th/outer low (climate)
-  q25: number; // inner capsule low
-  q75: number; // inner capsule high
-  high: number; // full max (forecast) or 90th/outer high (climate)
+  low: number;
+  q25: number;
+  q75: number;
+  high: number;
 }>;
 
 export type PlaceRangeSummary = Readonly<{
@@ -93,9 +94,9 @@ export function summarizeForecastRange(days: readonly InspectedDay[], labels: re
     kind: 'forecast',
     dayCount: days.length,
     monthCount: 0,
-    sun: { ...summarizeValues(days.map(d => d.feelsInSunAt14C), false), minLabel: `${Math.round(sunMin.val)}° sun · ${sunMin.label}` },
-    shade: { ...summarizeValues(days.map(d => d.feelsInShadeAt15C), false), maxLabel: `${Math.round(shadeMax.val)}° shade · ${shadeMax.label}` },
-    walk: { ...summarizeValues(days.map(d => d.feelsInShadeAt21C), false), minLabel: `Min ${Math.round(walkMin.val)}° · ${walkMin.label}`, maxLabel: `Max ${Math.round(walkMax.val)}° · ${walkMax.label}` },
+    sun: { ...summarizeValues(days.map(d => d.feelsInSunAt14C), false), minLabel: `${Math.round(sunMin.val)}° · ${sunMin.label}` },
+    shade: { ...summarizeValues(days.map(d => d.feelsInShadeAt15C), false), maxLabel: `${Math.round(shadeMax.val)}° · ${shadeMax.label}` },
+    walk: { ...summarizeValues(days.map(d => d.feelsInShadeAt21C), false), minLabel: `${Math.round(walkMin.val)}° · ${walkMin.label}`, maxLabel: `${Math.round(walkMax.val)}° · ${walkMax.label}` },
     rain: { ...summarizeValues(days.map(d => d.rainMm), false), wetDays, wetDaysPerMonth: 0, maxLabel: `${rainMax.val.toFixed(1)} mm · ${rainMax.label}` },
     wind: { ...summarizeValues(days.map(d => d.windKmh), false), maxLabel: `${Math.round(windMax.val)} km/h · ${windMax.label}` },
     dew: { ...summarizeValues(days.map(d => d.dewPointC), false), maxLabel: `${Math.round(dewMax.val)}° · ${dewMax.label}` },
@@ -137,8 +138,8 @@ export function summarizeClimateRange(months: readonly (readonly InspectedDay[])
     kind: 'climate',
     dayCount: flat.length,
     monthCount: selectedMonthNumbers.length,
-    sun: { ...summarizeValues(flat.map(d => d.feelsInSunAt14C), true), minLabel: `${Math.round(coolSun.sun)}° sun · ${coolSun.name}` },
-    shade: { ...summarizeValues(flat.map(d => d.feelsInShadeAt15C), true), maxLabel: `${Math.round(hotShade.shade)}° shade · ${hotShade.name}` },
+    sun: { ...summarizeValues(flat.map(d => d.feelsInSunAt14C), true), minLabel: `${Math.round(coolSun.sun)}° · ${coolSun.name}` },
+    shade: { ...summarizeValues(flat.map(d => d.feelsInShadeAt15C), true), maxLabel: `${Math.round(hotShade.shade)}° · ${hotShade.name}` },
     walk: { ...summarizeValues(flat.map(d => d.feelsInShadeAt21C), true), minLabel: `${Math.round(coolWalk.walk)}° · ${coolWalk.name}`, maxLabel: `${Math.round(hotWalk.walk)}° · ${hotWalk.name}` },
     rain: { ...summarizeValues(flat.map(d => d.rainMm), true), wetDays: Math.round(avgWetShare * 30.4 * selectedMonthNumbers.length), wetDaysPerMonth: Math.round(avgWetShare * 30.4), maxLabel: `${wetMonth.rain.toFixed(1)} mm/d · ${wetMonth.name}` },
     wind: { ...summarizeValues(flat.map(d => d.windKmh), true), maxLabel: `${Math.round(windyMonth.wind)} km/h · ${windyMonth.name}` },
@@ -146,7 +147,11 @@ export function summarizeClimateRange(months: readonly (readonly InspectedDay[])
   };
 }
 
+const GOOD_COLOUR = '#1a8458';
+const BAD_COLOUR = '#d94b38';
+
 type TrackOptions = Readonly<{
+  tag?: string;
   min: number;
   max: number;
   lowLabel: string;
@@ -154,26 +159,34 @@ type TrackOptions = Readonly<{
   goodMin: number;
   goodMax: number;
   dist: Distribution;
-  outLowColour: string;
-  outHighColour: string;
   showWhiskers: boolean;
 }>;
 
-/** Renders one fixed-scale track with a shaded green taste zone and colour-split range capsule + median dot. */
+/** Renders one fixed-scale track: pale green nice zone, crisp threshold cutoffs, green-good / red-bad range capsule, dark average dot. */
 function renderTrack(opts: TrackOptions): HTMLElement {
-  const { min, max, lowLabel, highLabel, goodMin, goodMax, dist, outLowColour, outHighColour, showWhiskers } = opts;
+  const { tag, min, max, lowLabel, highLabel, goodMin, goodMax, dist, showWhiskers } = opts;
   const pct = (v: number) => Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100));
   const row = el('div', 'range-track-row');
+  if (tag) row.append(el('span', 'range-tag', tag));
+
   const track = el('div', 'range-track');
 
-  // Shaded green comfort zone behind the data
+  // Shaded green comfort zone
   const zone = el('div', 'range-zone');
   const zL = pct(goodMin), zR = pct(goodMax);
   zone.style.left = `${zL}%`;
   zone.style.width = `${Math.max(1, zR - zL)}%`;
   track.append(zone);
 
-  // Outer whiskers for historical distribution (10th to 90th percentile / sampled spread)
+  // Crisp vertical threshold cutoffs where the nice zone starts/ends inside the axis
+  for (const edge of [goodMin, goodMax]) {
+    if (edge > min + 0.01 && edge < max - 0.01) {
+      const tick = el('div', 'range-cutoff');
+      tick.style.left = `${pct(edge)}%`;
+      track.append(tick);
+    }
+  }
+
   const addSegment = (a: number, b: number, className: string, colour: string) => {
     if (b <= a + 0.001) return;
     const seg = el('div', className);
@@ -186,9 +199,9 @@ function renderTrack(opts: TrackOptions): HTMLElement {
   const splitAndDraw = (lo: number, hi: number, className: string) => {
     const cLo = Math.max(min, Math.min(max, lo));
     const cHi = Math.max(cLo, Math.min(max, hi));
-    addSegment(cLo, Math.min(cHi, goodMin), className, outLowColour);
-    addSegment(Math.max(cLo, goodMin), Math.min(cHi, goodMax), className, '#1b7a52');
-    addSegment(Math.max(cLo, goodMax), cHi, className, outHighColour);
+    addSegment(cLo, Math.min(cHi, goodMin), className, BAD_COLOUR);
+    addSegment(Math.max(cLo, goodMin), Math.min(cHi, goodMax), className, GOOD_COLOUR);
+    addSegment(Math.max(cLo, goodMax), cHi, className, BAD_COLOUR);
   };
 
   if (showWhiskers && dist.high > dist.low + 0.05) {
@@ -196,18 +209,17 @@ function renderTrack(opts: TrackOptions): HTMLElement {
     for (const end of [dist.low, dist.high]) {
       const cap = el('div', 'range-cap');
       cap.style.left = `${pct(end)}%`;
-      cap.style.background = end < goodMin ? outLowColour : end > goodMax ? outHighColour : '#1b7a52';
+      cap.style.background = end >= goodMin && end <= goodMax ? GOOD_COLOUR : BAD_COLOUR;
       track.append(cap);
     }
   }
 
-  // Main capsule (full min–max for forecast stretch, middle 50% IQR for typical year)
   if (dist.q75 > dist.q25 + 0.05) {
     splitAndDraw(dist.q25, dist.q75, 'range-capsule');
   }
 
-  // Median / average dot
-  const dot = el('div', 'range-dot');
+  const dotInside = dist.center >= goodMin && dist.center <= goodMax;
+  const dot = el('div', `range-dot${dotInside ? ' good' : ' bad'}`);
   dot.style.left = `${pct(dist.center)}%`;
   track.append(dot);
 
@@ -215,7 +227,7 @@ function renderTrack(opts: TrackOptions): HTMLElement {
   return row;
 }
 
-/** Renders one city's cell for a given metric row (header value + exception + fixed-scale track). */
+/** Renders one city's cell for a metric row with plain good/bad verdict and consistent green/red tracks. */
 export function renderRangeCell(metric: RangeMetricId, summary: PlaceRangeSummary, taste: Taste): HTMLElement {
   const warmFloor = 23 + taste.warmShift;
   const heatCeil = 28 - taste.heatShift;
@@ -225,81 +237,87 @@ export function renderRangeCell(metric: RangeMetricId, summary: PlaceRangeSummar
   const showWhiskers = summary.kind === 'climate';
 
   let primary = '';
-  let note = '';
-  let tint: '' | 'tint-cold' | 'tint-wind' | 'tint-warn' = '';
-  let noteClass = '';
+  let verdict = '';
+  let bad = false;
   const tracks: HTMLElement[] = [];
 
   if (metric === 'sunShade') {
     primary = `${Math.round(summary.sun.center)}° / ${Math.round(summary.shade.center)}°`;
     const tooHot = summary.shade.high > heatCeil + 1;
-    const tooCold = summary.sun.low < warmFloor - 3;
+    const tooCold = summary.sun.center < warmFloor - 1 || summary.sun.low < warmFloor - 4;
     if (tooHot) {
-      note = summary.shade.maxLabel;
-      tint = 'tint-warn';
-      noteClass = 'note-warn';
+      verdict = `Too hot · ${summary.shade.maxLabel}`;
+      bad = true;
     } else if (tooCold) {
-      note = summary.sun.minLabel;
-      tint = 'tint-cold';
-      noteClass = 'note-cold';
+      verdict = `Too cool · ${summary.sun.minLabel}`;
+      bad = true;
     } else {
-      note = summary.kind === 'forecast' ? 'Warm all week' : 'Warm across stretch';
-      noteClass = 'note-good';
+      verdict = 'Good warmth';
     }
     tracks.push(
-      renderTrack({ min: -10, max: 45, lowLabel: '-10°', highLabel: '45°', goodMin: warmFloor, goodMax: 45, dist: summary.sun, outLowColour: '#2d6cb5', outHighColour: '#d94e34', showWhiskers }),
-      renderTrack({ min: -10, max: 45, lowLabel: '-10°', highLabel: '45°', goodMin: -10, goodMax: heatCeil, dist: summary.shade, outLowColour: '#2d6cb5', outHighColour: '#d94e34', showWhiskers }),
+      renderTrack({ tag: 'Sun', min: -10, max: 45, lowLabel: '-10°', highLabel: '45°', goodMin: warmFloor, goodMax: 45, dist: summary.sun, showWhiskers }),
+      renderTrack({ tag: 'Shade', min: -10, max: 45, lowLabel: '-10°', highLabel: '45°', goodMin: -10, goodMax: heatCeil, dist: summary.shade, showWhiskers }),
     );
   } else if (metric === 'walkHome') {
     primary = `${Math.round(summary.walk.center)}°`;
     const tooHot = summary.walk.high > heatCeil + 1;
-    const tooCold = summary.walk.low < eveFloor - 3;
+    const tooCold = summary.walk.center < eveFloor - 1 || summary.walk.low < eveFloor - 4;
     if (tooHot) {
-      note = summary.walk.maxLabel;
-      tint = 'tint-warn';
-      noteClass = 'note-warn';
+      verdict = `Too warm · ${summary.walk.maxLabel}`;
+      bad = true;
     } else if (tooCold) {
-      note = summary.walk.minLabel;
-      tint = 'tint-cold';
-      noteClass = 'note-cold';
+      verdict = `Too cool · ${summary.walk.minLabel}`;
+      bad = true;
     } else {
-      note = summary.walk.minLabel;
-      noteClass = 'note-muted';
+      verdict = 'Pleasant evening';
     }
-    tracks.push(renderTrack({ min: -10, max: 35, lowLabel: '-10°', highLabel: '35°', goodMin: eveFloor, goodMax: heatCeil, dist: summary.walk, outLowColour: '#2d6cb5', outHighColour: '#d94e34', showWhiskers }));
+    tracks.push(renderTrack({ min: -10, max: 35, lowLabel: '-10°', highLabel: '35°', goodMin: eveFloor, goodMax: heatCeil, dist: summary.walk, showWhiskers }));
   } else if (metric === 'rain') {
     if (summary.kind === 'forecast') {
       primary = summary.rain.wetDays === 0 ? '0 wet days' : summary.rain.wetDays === 1 ? '1 wet day' : `${summary.rain.wetDays} wet days`;
-      if (summary.rain.wetDays === 0) { note = 'Dry all stretch'; noteClass = 'note-good'; }
-      else { note = summary.rain.maxLabel; if (summary.rain.wetDays >= 2 || summary.rain.high >= 2) { tint = 'tint-warn'; noteClass = 'note-warn'; } }
+      if (summary.rain.wetDays === 0) {
+        verdict = 'Dry';
+      } else if (summary.rain.wetDays >= 2 || summary.rain.high >= 2) {
+        verdict = `Wet · ${summary.rain.maxLabel}`;
+        bad = true;
+      } else {
+        verdict = `Light · ${summary.rain.maxLabel}`;
+      }
     } else {
       primary = `≈${summary.rain.wetDaysPerMonth} wet days/mo`;
-      note = summary.rain.maxLabel;
-      if (summary.rain.wetDaysPerMonth >= 8 || summary.rain.high >= 2) { tint = 'tint-warn'; noteClass = 'note-warn'; }
+      if (summary.rain.wetDaysPerMonth >= 8 || summary.rain.high >= 2) {
+        verdict = `Wet · ${summary.rain.maxLabel}`;
+        bad = true;
+      } else {
+        verdict = `Mostly dry · ${summary.rain.maxLabel}`;
+      }
     }
-    tracks.push(renderTrack({ min: 0, max: 15, lowLabel: '0', highLabel: '15', goodMin: 0, goodMax: 0.5, dist: summary.rain, outLowColour: '#1b7a52', outHighColour: '#d94e34', showWhiskers }));
+    tracks.push(renderTrack({ min: 0, max: 15, lowLabel: '0', highLabel: '15', goodMin: 0, goodMax: 0.5, dist: summary.rain, showWhiskers }));
   } else if (metric === 'wind') {
     primary = `${Math.round(summary.wind.center)} km/h`;
-    if (summary.wind.high <= windCeil + 2) {
-      note = summary.kind === 'forecast' ? 'Light all stretch' : 'Mostly calm';
-      noteClass = 'note-good';
+    if (summary.wind.center > windCeil + 2 || summary.wind.high > windCeil + 10) {
+      verdict = `Windy · ${summary.wind.maxLabel}`;
+      bad = true;
+    } else if (summary.wind.high <= windCeil) {
+      verdict = 'Calm';
     } else {
-      note = summary.wind.maxLabel;
-      if (summary.wind.center >= windCeil + 4 || summary.wind.high >= windCeil + 12) { tint = 'tint-wind'; noteClass = 'note-wind'; }
+      verdict = `Breezy · ${summary.wind.maxLabel}`;
     }
-    tracks.push(renderTrack({ min: 0, max: 45, lowLabel: '0', highLabel: '45', goodMin: 0, goodMax: windCeil, dist: summary.wind, outLowColour: '#1b7a52', outHighColour: '#d48216', showWhiskers }));
+    tracks.push(renderTrack({ min: 0, max: 45, lowLabel: '0', highLabel: '45', goodMin: 0, goodMax: windCeil, dist: summary.wind, showWhiskers }));
   } else {
     primary = `${Math.round(summary.dew.center)}°`;
-    if (summary.dew.high <= dewCeil + 1) {
-      note = summary.kind === 'forecast' ? 'Low all stretch' : 'Comfortable';
-      noteClass = 'note-good';
+    if (summary.dew.center > dewCeil + 1 || summary.dew.high > dewCeil + 4) {
+      verdict = summary.dew.center >= dewCeil + 4 ? 'Muggy' : `Humid · ${summary.dew.maxLabel}`;
+      bad = true;
     } else {
-      note = summary.dew.center >= dewCeil + 4 ? 'Muggy' : summary.dew.maxLabel;
-      if (summary.dew.center >= dewCeil + 2 || summary.dew.high >= dewCeil + 4) { tint = 'tint-warn'; noteClass = 'note-warn'; }
+      verdict = 'Comfortable';
     }
-    tracks.push(renderTrack({ min: -10, max: 30, lowLabel: '-10°', highLabel: '30°', goodMin: -10, goodMax: dewCeil, dist: summary.dew, outLowColour: '#1b7a52', outHighColour: '#d94e34', showWhiskers }));
+    tracks.push(renderTrack({ min: -10, max: 30, lowLabel: '-10°', highLabel: '30°', goodMin: -10, goodMax: dewCeil, dist: summary.dew, showWhiskers }));
   }
 
-  const head = el('div', 'range-cell-head', el('strong', 'range-cell-val', primary), el('span', `range-cell-note ${noteClass}`, note));
-  return el('div', `range-cell ${tint}`, head, ...tracks);
+  const head = el('div', 'range-cell-head',
+    el('strong', 'range-cell-val', primary),
+    el('span', `range-cell-note ${bad ? 'note-bad' : 'note-good'}`, verdict),
+  );
+  return el('div', `range-cell${bad ? ' tint-bad' : ''}`, head, ...tracks);
 }

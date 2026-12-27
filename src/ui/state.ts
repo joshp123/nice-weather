@@ -4,7 +4,7 @@
 //   /nov-mar                                       the world, November to March
 //   /spain/playa-de-las-americas/2026-12-28..2027-01-03?with=morocco/agadir,spain/las-palmas
 import { DEFAULT_PERIOD, periodFromWord, periodWord, samePeriod } from './periods';
-import { SLIDERS, type MapLayer, type Period } from '../engine';
+import { SLIDERS, type BandFilter, type MapLayer, type Period } from '../engine';
 
 export type SliderId = (typeof SLIDERS)[number]['id'];
 export type SliderValues = Readonly<Record<SliderId, number>>;
@@ -20,8 +20,8 @@ export type AppState = Readonly<{
   expanded: boolean;
   /** Which map layer is drawn. */
   layer: MapLayer;
-  /** Optional click-to-filter minimum band index (0..5) on the legend; null shows all bands. */
-  minimumBand: number | null;
+  /** Optional locked band filter on the legend; null shows all bands. */
+  bandFilter: BandFilter;
 }>;
 
 export const DEFAULT_SLIDERS: SliderValues = Object.fromEntries(SLIDERS.map(slider => [slider.id, slider.default])) as SliderValues;

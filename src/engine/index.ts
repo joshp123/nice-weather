@@ -17,6 +17,7 @@ export type Period =
   | Readonly<{ kind: 'year' }>;
 
 export type MapLayer = 'nice' | 'why-not' | 'warmth' | 'evening' | 'rain' | 'wind' | 'humidity';
+export type BandFilter = Readonly<{ mode: 'min' | 'only'; band: number }> | null;
 
 export type InspectedDay = Readonly<{
   /** Hourly felt temperature for local 10:00..21:00 (12 values). */
@@ -99,8 +100,10 @@ export interface WeatherEngine {
   prepareTaste(): Promise<void>;
   /** Switches the visual map layer (Nice days, Limiting factor, or a single physical weather component). */
   setMapLayer(layer: MapLayer): Promise<void>;
-  /** Dims map bands below `minimumBand` (0..5) when the visitor clicks a band in the legend; null clears the filter. */
-  setMinimumBand(minimumBand: number | null): void;
+  /** Locks a band filter on the map (minimum band for Nice days, or single band for categorical/physical layers). */
+  setBandFilter(filter: BandFilter): void;
+  /** Instant hover highlight isolating a single band on the map without rebuilding UI state. */
+  setHoverBand(band: number | null): void;
   /** Decoded 14 forecast days for a point, shifted by its fine-grid temperature offset and scored for the active taste. */
   inspectPointForecast(latitude: number, longitude: number): readonly InspectedDay[] | null;
   /** Decoded 12 months × 8 sampled real days for a point, shifted by fine-grid offsets and scored for the active taste. */

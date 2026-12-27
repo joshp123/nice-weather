@@ -169,7 +169,7 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
     attributionControl: false,
     dragRotate: false, pitchWithRotate: false, touchPitch: false,
     renderWorldCopies: false,
-    canvasContextAttributes: { preserveDrawingBuffer: true },
+    canvasContextAttributes: { preserveDrawingBuffer: false, antialias: true },
     // The 57-inch ultrawide needs a canvas 7,680 pixels wide in both its Retina and native modes; MapLibre's usual limit of
     // 4,096 would stretch a smaller picture across it and blur the map.
     maxCanvasSize: [8192, 8192],
@@ -331,27 +331,35 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
             return corners.some((corner, index) => linesCross(start, end, corner, corners[(index + 1) % 4]));
           };
           const boxesOverlap = (a: LabelBox, b: LabelBox) => Math.abs(a.x - b.x) < (a.width + b.width) / 2 && Math.abs(a.y - b.y) < (a.height + b.height) / 2;
-          // Map points are measured from the map's corner; the page measures from the window's, below the top bar.
+          // Measure floating overlays over the map once (4 rects, ~0.02 ms) instead of calling elementFromPoint 2,000+ times.
           const frame = container.getBoundingClientRect();
+          const overlays: { left: number; top: number; right: number; bottom: number }[] = [];
+          for (const node of document.querySelectorAll('.map-legend, .map-zoom, .place-list, .taste:not([hidden])')) {
+            const r = node.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              overlays.push({ left: r.left - frame.left, top: r.top - frame.top, right: r.right - frame.left, bottom: r.bottom - frame.top });
+            }
+          }
+          const pointClear = (px: number, py: number) =>
+            px > 0 && px < container.clientWidth && py > 0 && py < container.clientHeight
+            && !overlays.some(o => px >= o.left && px <= o.right && py >= o.top && py <= o.bottom);
+          const boxClear = (box: LabelBox) => {
+            const l = box.x - box.width / 2, r = box.x + box.width / 2, t = box.y - box.height / 2, b = box.y + box.height / 2;
+            if (l <= 0 || r >= container.clientWidth || t <= 0 || b >= container.clientHeight) return false;
+            return !overlays.some(o => l < o.right && r > o.left && t < o.bottom && b > o.top);
+          };
           const options = prioritySlugs.flatMap(slug => {
             const city = cities.find(place => place.slug === slug);
             if (!city || isChosen(city)) return [];
             const point = map.project([city.longitude, city.latitude]);
-            // A place under an open panel keeps its name in the answer but gets no label: a pointer would lead under the panel.
-            const atPoint = document.elementFromPoint(frame.left + point.x, frame.top + point.y);
-            if (atPoint && !container.contains(atPoint)) return [];
+            if (!pointClear(point.x, point.y)) return [];
             const textWidth = city.name.length * fontSize * 0.65;
             const width = Math.min(textWidth, fontSize * design.labelWidth) + design.labelPadding * 2;
             const height = fontSize * design.labelLineHeight * Math.ceil(textWidth / (fontSize * design.labelWidth)) + design.countHeight * design.labelScale + design.labelPadding * 2;
             const choices: Placement[] = [];
             for (let row = -4; row <= 4; row++) for (let column = -4; column <= 4; column++) {
               const box = {x: point.x + column * width / 2, y: point.y + row * height / 2, width, height};
-              const clear = [-1, 0, 1].every(x => [-1, 0, 1].every(y => {
-                const px = box.x + x * width / 2, py = box.y + y * height / 2;
-                const element = document.elementFromPoint(frame.left + px, frame.top + py);
-                return px > 0 && px < container.clientWidth && py > 0 && py < container.clientHeight && (!element || container.contains(element));
-              }));
-              if (!clear) continue;
+              if (!boxClear(box)) continue;
               const dx = point.x - box.x, dy = point.y - box.y;
               const edge = Math.max(Math.abs(dx) / (width / 2), Math.abs(dy) / (height / 2));
               const end = edge <= 1 ? point : new maplibregl.Point(box.x + dx / edge, box.y + dy / edge);

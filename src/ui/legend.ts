@@ -1,6 +1,6 @@
 // Written by AI on 2026.12.27 by model Gemini 4 Neon.
-// Floating map legend with click-to-filter bands and single source of truth for map layer options.
-import { BANDS, type MapLayer } from '../engine';
+// Floating map legend with instant hover isolation and click-to-lock filtering on EVERY layer.
+import { BANDS, type BandFilter, type MapLayer } from '../engine';
 import { bands, colourOnLand } from '../palette';
 import { button, el, swatch } from './dom';
 
@@ -71,8 +71,9 @@ const NON_NICE_STOPS: Record<Exclude<MapLayer, 'nice'>, readonly LegendStop[]> =
 
 export function renderMapLegend(
   layer: MapLayer,
-  minimumBand: number | null,
-  onSelectMinimumBand: (band: number | null) => void,
+  filter: BandFilter,
+  onSelectFilter: (filter: BandFilter) => void,
+  onHoverBand: (band: number | null) => void,
   caption?: string,
 ): HTMLElement {
   const box = el('div', 'map-legend');
@@ -80,28 +81,50 @@ export function renderMapLegend(
   box.setAttribute('aria-label', 'Map key');
 
   const row = el('div', 'map-legend-row');
-  if (layer === 'nice') {
-    BANDS.forEach((band, index) => {
-      const active = minimumBand === index;
-      const dimmed = minimumBand !== null && index < minimumBand;
-      const cls = `legend-chip${active ? ' active' : ''}${dimmed ? ' dimmed' : ''}`;
-      const chip = button(cls, swatch(colourOnLand(bands[index].colour), 'legend-swatch'), () => {
-        onSelectMinimumBand(active ? null : index);
-      }, `Filter map to ${band.name} and better`);
-      chip.append(el('span', 'legend-name', band.name));
-      chip.setAttribute('aria-pressed', String(active));
-      row.append(chip);
-    });
-    if (minimumBand !== null) {
-      row.append(button('legend-reset', 'Show all', () => onSelectMinimumBand(null)));
-    }
-  } else {
+  const stops: readonly LegendStop[] = layer === 'nice'
+    ? BANDS.map((band, i) => ({ label: band.name, colour: colourOnLand(bands[i].colour) }))
+    : NON_NICE_STOPS[layer];
+
+  if (layer !== 'nice') {
     const meta = LAYER_OPTIONS.find(o => o.id === layer);
     if (meta) row.append(el('span', 'legend-layer-title', meta.label));
-    for (const stop of NON_NICE_STOPS[layer]) {
-      row.append(el('span', 'legend-step', swatch(stop.colour, 'legend-swatch'), el('span', 'legend-name', stop.label)));
-    }
   }
+
+  const chips: HTMLButtonElement[] = [];
+  const clickMode: 'min' | 'only' = layer === 'nice' ? 'min' : 'only';
+
+  stops.forEach((stop, index) => {
+    const active = filter !== null && filter.band === index;
+    const dimmed = filter !== null && (filter.mode === 'min' ? index < filter.band : index !== filter.band);
+    const cls = `legend-chip${active ? ' active' : ''}${dimmed ? ' dimmed' : ''}`;
+    const chip = button(cls, swatch(stop.colour, 'legend-swatch'), () => {
+      onHoverBand(null);
+      onSelectFilter(active ? null : { mode: clickMode, band: index });
+    }, layer === 'nice' ? `Highlight ${stop.label}, click to filter to ${stop.label} and better` : `Highlight ${stop.label}, click to lock`);
+    chip.append(el('span', 'legend-name', stop.label));
+    chip.setAttribute('aria-pressed', String(active));
+    chip.addEventListener('pointerenter', () => {
+      row.classList.add('has-hover');
+      chips.forEach((c, i) => c.classList.toggle('hovered', i === index));
+      onHoverBand(index);
+    });
+    chips.push(chip);
+    row.append(chip);
+  });
+
+  row.addEventListener('pointerleave', () => {
+    row.classList.remove('has-hover');
+    chips.forEach(c => c.classList.remove('hovered'));
+    onHoverBand(null);
+  });
+
+  if (filter !== null) {
+    row.append(button('legend-reset', 'Show all', () => {
+      onHoverBand(null);
+      onSelectFilter(null);
+    }));
+  }
+
   box.append(row);
   if (caption) box.append(el('span', 'map-legend-caption', caption));
   return box;

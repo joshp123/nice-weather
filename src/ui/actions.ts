@@ -1,6 +1,6 @@
 // Written by AI on 2026.10.17 by model Claude Fable 5.1; updated on 2026.12.27 by model Gemini 4 Neon.
 // Everything a visitor can do. main.ts implements these; the UI primitives only call them.
-import type { MapLayer, Period, ProfileId } from '../engine';
+import type { BandFilter, MapLayer, Period, ProfileId } from '../engine';
 import type { SearchResult } from './api';
 import type { SliderId } from './state';
 
@@ -11,7 +11,8 @@ export type Actions = Readonly<{
   setProfile(profile: ProfileId): void;
   resetSliders(): void;
   setLayer(layer: MapLayer): void;
-  setMinimumBand(band: number | null): void;
+  setBandFilter(filter: BandFilter): void;
+  setHoverBand(band: number | null): void;
   selectPoint(latitude: number, longitude: number, addToComparison?: boolean): void;
   selectSearchResult(result: SearchResult, addToComparison?: boolean): void;
   startAddPlace(): void;

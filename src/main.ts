@@ -1,6 +1,5 @@
-// Written by AI on 2026.10.17 by model Claude Fable 5.1; redesigned on 2026.12.27 by model Gemini 4 Neon.
-// Wires the light-atlas shell: Top Bar, Live Map + Floating Legend, Unified 1-to-3 Place Inspector
-// (docked or expanded), Taste Panel (General / Cycling / Custom), and persistent bottom Time Rail.
+// Written by AI on 2026.10.17 by model Claude Fable 5.1; redesigned & optimised on 2026.12.27 by model Gemini 4 Neon.
+// Wires the light-atlas shell with granular dirty-checked rendering so panning/zooming never rebuilds DOM or canvases.
 import './styles.css';
 import {
   CYCLING_SLIDER_VALUES,
@@ -9,6 +8,7 @@ import {
   createWeatherEngine,
   profileOfSliders,
   tasteFromSliders,
+  type BandFilter,
   type MapLayer,
   type Period,
   type PointVerdict,
@@ -31,6 +31,7 @@ import {
   daysInPeriod,
   isForecast,
   periodTitle,
+  periodWord,
   samePeriod,
   upcomingForecastDays,
   type ForecastIndex,
@@ -58,7 +59,7 @@ let state: AppState = {
   places: [],
   expanded: link.expanded,
   layer: link.layer ?? 'nice',
-  minimumBand: null,
+  bandFilter: null,
 };
 
 let forecast: ForecastIndex | null = null;
@@ -87,8 +88,17 @@ let remainingCitiesRequested = false;
 let remainingCitiesReady = false;
 let forecastRecordsReady = false;
 let climateRecordsReady = false;
+let dataVersion = 0;
 const placeRequests = new Map<string, number>();
 let placeReqSeq = 0;
+let sliderFrame = 0;
+
+// Dirty-check signatures so pan/zoom never tears down Inspector, Time Rail, Legend, or Top Bar
+let lastTopKey = '';
+let lastLegendKey = '';
+let lastInspectorKey = '';
+let lastRailKey = '';
+let lastListKey = '';
 
 // ---------------------------------------------------------------- shell DOM
 
@@ -108,9 +118,10 @@ const posterSlot = el('div', 'poster-slot');
 
 const headline = createHeadline(() => toggleList());
 const wordmark = button('wordmark-btn', 'Nice!', () => {
-  if (state.places.length || state.expanded || state.layer !== 'nice' || state.minimumBand !== null) {
-    state = { ...state, places: [], expanded: false, layer: 'nice', minimumBand: null };
-    engine.setMinimumBand(null);
+  if (state.places.length || state.expanded || state.layer !== 'nice' || state.bandFilter !== null) {
+    state = { ...state, places: [], expanded: false, layer: 'nice', bandFilter: null };
+    engine.setHoverBand(null);
+    engine.setBandFilter(null);
     void engine.setMapLayer('nice').catch(showProblem);
     syncMapPins();
     render();
@@ -145,6 +156,7 @@ const engine: WeatherEngine = createWeatherEngine(map, {
   onLoadingChange(loading) {
     weatherLoading = loading;
     updatingForTaste = loading && lastChangeWasTaste;
+    dataVersion++;
     if (!loading) {
       labelCities();
       for (const resolve of weatherReadyWaiters.splice(0)) resolve();
@@ -158,7 +170,6 @@ map.addLayer(engine.layer, 'sea');
 
 const judge = (place: Place, period: Period = state.period): PointVerdict | null => engine.judgePoint(place.latitude, place.longitude, period);
 
-// Keep MapLibre cleanly sized whenever inspector docks, expands, or closes
 let mapResizeFrame = 0;
 const mapPaneObserver = new ResizeObserver(() => {
   cancelAnimationFrame(mapResizeFrame);
@@ -168,7 +179,7 @@ const mapPaneObserver = new ResizeObserver(() => {
 });
 mapPaneObserver.observe(mapPane);
 
-// ---------------------------------------------------------------- records prefetch for inspector
+// ---------------------------------------------------------------- records prefetch
 
 function ensureInspectorRecords(): void {
   if (!state.places.length) return;
@@ -176,14 +187,16 @@ function ensureInspectorRecords(): void {
     if (!forecastRecordsReady) {
       void engine.prepareForecast().then(() => {
         forecastRecordsReady = true;
+        dataVersion++;
         render();
       }).catch(showProblem);
     }
   } else {
-    void engine.prepareYear().then(render).catch(() => {});
+    void engine.prepareYear().then(() => { dataVersion++; render(); }).catch(() => {});
     if (!climateRecordsReady) {
       void engine.prepareClimateRecords().then(() => {
         climateRecordsReady = true;
+        dataVersion++;
         render();
       }).catch(showProblem);
     }
@@ -206,9 +219,13 @@ const actions: Actions = {
   setSlider(id: SliderId, value: number) {
     state = { ...state, sliders: { ...state.sliders, [id]: value } };
     lastChangeWasTaste = true;
-    void engine.setTaste(tasteFromSliders(state.sliders)).catch(showProblem);
+    cancelAnimationFrame(sliderFrame);
+    sliderFrame = requestAnimationFrame(() => {
+      void engine.setTaste(tasteFromSliders(state.sliders)).catch(showProblem);
+    });
   },
   commitSliders() {
+    dataVersion++;
     render();
     updateLink();
   },
@@ -217,6 +234,7 @@ const actions: Actions = {
     state = { ...state, sliders: { ...next } };
     tastePanel.update(state.sliders);
     lastChangeWasTaste = true;
+    dataVersion++;
     void engine.setTaste(tasteFromSliders(state.sliders)).catch(showProblem);
     render();
     updateLink();
@@ -227,16 +245,21 @@ const actions: Actions = {
   setLayer(layer: MapLayer) {
     layerMenuOpen = false;
     if (layer === state.layer) { render(); return; }
-    state = { ...state, layer, minimumBand: layer === 'nice' ? state.minimumBand : null };
-    engine.setMinimumBand(state.minimumBand);
-    void engine.setMapLayer(layer).then(() => render()).catch(showProblem);
+    state = { ...state, layer, bandFilter: null };
+    engine.setHoverBand(null);
+    engine.setBandFilter(null);
+    void engine.setMapLayer(layer).then(() => { dataVersion++; render(); }).catch(showProblem);
     render();
     updateLink();
   },
-  setMinimumBand(band: number | null) {
-    state = { ...state, minimumBand: band };
-    engine.setMinimumBand(band);
+  setBandFilter(filter: BandFilter) {
+    state = { ...state, bandFilter: filter };
+    engine.setBandFilter(filter);
     render();
+  },
+  setHoverBand(band: number | null) {
+    // Pure WebGL uniform repaint (~1 ms), zero DOM rebuild
+    engine.setHoverBand(band);
   },
   selectPoint(latitude, longitude, addToComparison = false) {
     addOrSelectPlace({ name: '', region: '', latitude, longitude, slug: null }, addToComparison);
@@ -403,6 +426,7 @@ async function applyPeriod(): Promise<void> {
   weatherLoading = true;
   rankedPlaces = [];
   headlineText = `Where is it nice? ${periodTitle(period, forecast)}.`;
+  dataVersion++;
   render();
   try {
     await engine.setPeriod(period);
@@ -429,10 +453,11 @@ function afterRedraw(): void {
     void weatherMap.loadRemainingCities().then(() => {
       remainingCitiesReady = true;
       labelCities();
-      render();
+      renderHeadline();
     });
   }
   periodProblem = null;
+  dataVersion++;
   labelCities();
   syncMapPins();
   render();
@@ -492,6 +517,9 @@ function toggleList(): void {
 }
 
 function renderList(): void {
+  const key = listOpen ? `${periodWord(state.period)}|${dataVersion}|${rankedPlaces.map(p => p.slug).join(',')}` : 'closed';
+  if (key === lastListKey) return;
+  lastListKey = key;
   if (!listOpen) { listSlot.replaceChildren(); return; }
   const days = daysInPeriod(state.period, forecast);
   const close = button('icon-button', '', toggleList, 'Close');
@@ -585,7 +613,7 @@ async function openPoster(): Promise<void> {
   }
 }
 
-// ---------------------------------------------------------------- UI render
+// ---------------------------------------------------------------- granular UI render
 
 const tastePanel = createTastePanel(state.sliders, actions);
 tasteSlot.append(tastePanel.element);
@@ -636,11 +664,8 @@ function buildRailStrips(): RailPlaceStrip[] {
   });
 }
 
-function render(): void {
-  const tasteIsDefault = slidersAreDefault(state.sliders);
-  const activeProfile = profileOfSliders(state.sliders);
-  const profileWord = activeProfile === 'general' ? 'General' : activeProfile === 'cycling' ? 'Cycling' : 'Custom';
-
+/** Lightweight headline-only refresh used on pan/zoom so the rest of the DOM and canvases stay untouched. */
+function renderHeadline(): void {
   const status: AnswerLine | null = periodProblem
     ? { text: periodProblem, warning: true }
     : updatingForTaste && rankedPlaces.length ? null
@@ -653,66 +678,96 @@ function render(): void {
     status,
     updatingForTaste,
   );
+  if (!state.places.length) document.title = headlineText || 'Nice Weather';
+  if (listOpen) renderList();
+}
 
-  // Top bar
-  const layerCtrl = buildLayerControl();
-  const tasteBtn = button(`${phone.matches ? 'icon-button' : 'button'}${tasteOpen ? ' selected' : ''}${!tasteIsDefault ? ' changed' : ''}`, '', actions.toggleTaste, 'Your taste');
-  if (phone.matches) tasteBtn.innerHTML = tasteIcon;
-  else tasteBtn.textContent = `Taste · ${profileWord}`;
-  tasteBtn.setAttribute('aria-pressed', String(tasteOpen));
+function render(): void {
+  renderHeadline();
 
-  const shareBtn = button(`${phone.matches ? 'icon-button' : 'button'}${shareOpen ? ' selected' : ''}`, '', actions.toggleShare, 'Share');
-  if (phone.matches) shareBtn.innerHTML = shareIcon;
-  else shareBtn.textContent = 'Share';
+  const tasteIsDefault = slidersAreDefault(state.sliders);
+  const activeProfile = profileOfSliders(state.sliders);
+  const profileWord = activeProfile === 'general' ? 'General' : activeProfile === 'cycling' ? 'Cycling' : 'Custom';
+  const pWord = periodWord(state.period);
+  const slidersKey = Object.values(state.sliders).join(',');
+  const placesKey = state.places.map(p => `${p.name}|${p.region}|${p.slug ?? ''}`).join(';');
 
-  if (phone.matches) {
-    topActions.replaceChildren(search.openButton, layerCtrl, tasteBtn, shareBtn);
-    topBar.replaceChildren(wordmark, topActions, search.field);
-  } else {
-    topActions.replaceChildren(layerCtrl, tasteBtn, shareBtn);
-    topBar.replaceChildren(wordmark, search.field, headline.element, topActions);
+  // 1. Top bar controls (only rebuild when tool button state or viewport class changes)
+  const topKey = `${phone.matches}|${state.layer}|${layerMenuOpen}|${tasteOpen}|${tasteIsDefault}|${profileWord}|${shareOpen}`;
+  if (topKey !== lastTopKey) {
+    lastTopKey = topKey;
+    const layerCtrl = buildLayerControl();
+    const tasteBtn = button(`${phone.matches ? 'icon-button' : 'button'}${tasteOpen ? ' selected' : ''}${!tasteIsDefault ? ' changed' : ''}`, '', actions.toggleTaste, 'Your taste');
+    if (phone.matches) tasteBtn.innerHTML = tasteIcon;
+    else tasteBtn.textContent = `Taste · ${profileWord}`;
+    tasteBtn.setAttribute('aria-pressed', String(tasteOpen));
+
+    const shareBtn = button(`${phone.matches ? 'icon-button' : 'button'}${shareOpen ? ' selected' : ''}`, '', actions.toggleShare, 'Share');
+    if (phone.matches) shareBtn.innerHTML = shareIcon;
+    else shareBtn.textContent = 'Share';
+
+    if (phone.matches) {
+      topActions.replaceChildren(search.openButton, layerCtrl, tasteBtn, shareBtn);
+      topBar.replaceChildren(wordmark, topActions, search.field);
+    } else {
+      topActions.replaceChildren(layerCtrl, tasteBtn, shareBtn);
+      topBar.replaceChildren(wordmark, search.field, headline.element, topActions);
+    }
   }
 
-  // Floating map legend
-  const legendCaption = state.layer === 'nice'
-    ? (state.period.kind === 'forecast-day' ? 'City pills: day score (0–100) · click a band to filter' : `City pills: nice days out of ${daysInPeriod(state.period, forecast)} · click a band to filter`)
-    : undefined;
-  legendSlot.replaceChildren(renderMapLegend(state.layer, state.minimumBand, actions.setMinimumBand, legendCaption));
+  // 2. Floating map legend
+  const filterKey = state.bandFilter ? `${state.bandFilter.mode}:${state.bandFilter.band}` : 'none';
+  const legendKey = `${state.layer}|${filterKey}|${pWord}|${forecast?.days ?? 14}`;
+  if (legendKey !== lastLegendKey) {
+    lastLegendKey = legendKey;
+    const legendCaption = state.layer === 'nice'
+      ? (state.period.kind === 'forecast-day' ? 'Hover to highlight · click to filter' : `City pills: nice days of ${daysInPeriod(state.period, forecast)} · hover to highlight · click to filter`)
+      : 'Hover a factor to highlight · click to lock';
+    legendSlot.replaceChildren(renderMapLegend(state.layer, state.bandFilter, actions.setBandFilter, actions.setHoverBand, legendCaption));
+  }
 
-  // Ranked places popover
+  // 3. Ranked places popover
   renderList();
 
-  // Unified 1-to-3 place inspector
-  if (state.places.length > 0) {
-    const inspectedPlaces: InspectedPlaceView[] = state.places.map(place => ({
-      place,
-      verdict: judge(place),
-      forecastDays: engine.inspectPointForecast(place.latitude, place.longitude),
-      yearMonths: engine.inspectPointYear(place.latitude, place.longitude),
-      loading: weatherLoading || engine.pointLoading(place.latitude, place.longitude),
-    }));
-    inspectorPane.replaceChildren(renderInspector({
-      places: inspectedPlaces,
-      period: state.period,
-      forecast,
-      taste: tasteFromSliders(state.sliders),
-      expanded: state.expanded,
-      problem: periodProblem,
-      updating: updatingForTaste,
-    }, actions));
-  } else {
-    inspectorPane.replaceChildren();
+  // 4. Unified 1-to-3 place inspector (never torn down during map pan/zoom)
+  const inspectorKey = `${placesKey}|${pWord}|${slidersKey}|${state.expanded}|${dataVersion}|${forecastRecordsReady}|${climateRecordsReady}|${updatingForTaste}|${periodProblem ?? ''}`;
+  if (inspectorKey !== lastInspectorKey) {
+    lastInspectorKey = inspectorKey;
+    if (state.places.length > 0) {
+      const inspectedPlaces: InspectedPlaceView[] = state.places.map(place => ({
+        place,
+        verdict: judge(place),
+        forecastDays: engine.inspectPointForecast(place.latitude, place.longitude),
+        yearMonths: engine.inspectPointYear(place.latitude, place.longitude),
+        loading: weatherLoading || engine.pointLoading(place.latitude, place.longitude),
+      }));
+      inspectorPane.replaceChildren(renderInspector({
+        places: inspectedPlaces,
+        period: state.period,
+        forecast,
+        taste: tasteFromSliders(state.sliders),
+        expanded: state.expanded,
+        problem: periodProblem,
+        updating: updatingForTaste,
+      }, actions));
+    } else {
+      inspectorPane.replaceChildren();
+    }
   }
 
-  // Persistent bottom Time Rail
+  // 5. Persistent bottom Time Rail
   const note = barMessage ?? (isForecast(state.period) && forecast ? forecastFreshness(forecast) : null);
-  timeRailSlot.replaceChildren(renderTimeRail({
-    period: state.period,
-    forecast,
-    note,
-    homeLatitude: home?.latitude,
-    strips: buildRailStrips(),
-  }, actions));
+  const railKey = `${pWord}|${placesKey}|${slidersKey}|${dataVersion}|${forecast?.run ?? ''}|${note?.text ?? ''}|${home?.name ?? ''}`;
+  if (railKey !== lastRailKey) {
+    lastRailKey = railKey;
+    timeRailSlot.replaceChildren(renderTimeRail({
+      period: state.period,
+      forecast,
+      note,
+      homeLatitude: home?.latitude,
+      strips: buildRailStrips(),
+    }, actions));
+  }
 
   // App state classes
   tastePanel.element.hidden = !tasteOpen;
@@ -722,9 +777,9 @@ function render(): void {
   app.classList.toggle('single-place', state.places.length === 1);
   app.classList.toggle('comparing-places', state.places.length > 1);
   app.classList.toggle('expanded-mode', state.expanded && state.places.length > 1);
-  document.title = state.places.length
-    ? `${state.places.map(p => p.name || 'Spot').join(' vs ')} · Nice Weather`
-    : headlineText || 'Nice Weather';
+  if (state.places.length) {
+    document.title = `${state.places.map(p => p.name || 'Spot').join(' vs ')} · Nice Weather`;
+  }
 
   const panels = `${tasteOpen} ${listOpen} ${state.places.length} ${state.expanded} ${shareOpen}`;
   if (panels !== openPanels) {
@@ -747,7 +802,6 @@ function updateLink(): void {
   history.replaceState(null, '', next);
 }
 
-// Close dropdowns/panels on Escape or outside click
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape' || (event.target instanceof HTMLInputElement && event.target.type === 'search')) return;
   if (shareOpen) { actions.toggleShare(); return; }
@@ -765,7 +819,7 @@ document.addEventListener('click', event => {
 });
 phone.addEventListener('change', render);
 
-// ---------------------------------------------------------------- map events
+// ---------------------------------------------------------------- map events (zero full-DOM rebuilds on pan/zoom!)
 
 map.on('click', event => {
   const addToCompare = event.originalEvent.shiftKey && state.places.length > 0 && state.places.length < 3;
@@ -789,7 +843,7 @@ map.on('moveend', () => {
   if (state.places.length && !state.places[0].slug) updateLink();
   if (!weatherLoading) {
     labelCities();
-    render();
+    renderHeadline();
   }
 });
 map.on('idle', () => requestAnimationFrame(() => {
@@ -799,13 +853,13 @@ map.on('idle', () => requestAnimationFrame(() => {
   updateHeadline();
   if (previous !== JSON.stringify(rankedPlaces) || previousRegion !== headlineRegion) {
     labelCities();
-    render();
+    renderHeadline();
   }
 }));
 map.on('zoomend', () => { if (!weatherLoading) labelCities(); });
 void weatherMap.citiesReady.then(() => {
   labelCities();
-  if (!weatherLoading) render();
+  if (!weatherLoading) renderHeadline();
 });
 
 // ---------------------------------------------------------------- boot

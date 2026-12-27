@@ -33,7 +33,7 @@ export function shareText(context: ShareContext): string {
   return context.headline;
 }
 
-/** Copy the map once it has drawn everything, at a resolution the poster can use. */
+/** Copy the map once it has drawn everything, at a resolution the poster can use. Works with preserveDrawingBuffer: false. */
 async function captureMap(map: maplibregl.Map): Promise<HTMLCanvasElement> {
   const settled = () => new Promise<void>(resolve => { const done = () => resolve(); map.once('idle', done); window.setTimeout(done, 3000); map.triggerRepaint(); });
   await settled();
@@ -41,14 +41,18 @@ async function captureMap(map: maplibregl.Map): Promise<HTMLCanvasElement> {
   try {
     map.setPixelRatio(Math.max(screenPixelRatio, 1200 / map.getContainer().clientWidth));
     await settled();
-    const source = map.getCanvas();
-    const copy = document.createElement('canvas'); copy.width = source.width; copy.height = source.height;
-    // Beyond the world's edge the map is transparent; on the poster it is sea, not black.
-    const draw = copy.getContext('2d')!;
-    draw.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--map-sea').trim();
-    draw.fillRect(0, 0, copy.width, copy.height);
-    draw.drawImage(source, 0, 0);
-    return copy;
+    return await new Promise<HTMLCanvasElement>(resolve => {
+      map.once('render', () => {
+        const source = map.getCanvas();
+        const copy = document.createElement('canvas'); copy.width = source.width; copy.height = source.height;
+        const draw = copy.getContext('2d')!;
+        draw.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--map-sea').trim();
+        draw.fillRect(0, 0, copy.width, copy.height);
+        draw.drawImage(source, 0, 0);
+        resolve(copy);
+      });
+      map.triggerRepaint();
+    });
   } finally {
     map.setPixelRatio(screenPixelRatio);
   }
