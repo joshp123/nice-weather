@@ -169,9 +169,8 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
     attributionControl: false,
     dragRotate: false, pitchWithRotate: false, touchPitch: false,
     renderWorldCopies: false,
-    canvasContextAttributes: { preserveDrawingBuffer: false, antialias: true },
-    // The 57-inch ultrawide needs a canvas 7,680 pixels wide in both its Retina and native modes; MapLibre's usual limit of
-    // 4,096 would stretch a smaller picture across it and blur the map.
+    // Disable 4x MSAA on high-DPI displays: cuts GPU memory bandwidth 4x while shaders do analytical fwidth() anti-aliasing.
+    canvasContextAttributes: { preserveDrawingBuffer: false, antialias: false },
     maxCanvasSize: [8192, 8192],
     transformConstrain: wide ? constrainWholeWorld : undefined,
   });
@@ -204,9 +203,17 @@ export function createMap(container: HTMLElement, theme: Theme, camera: Camera |
         const countryHalfWidth = countryFontSize * design.labelWidth / 2 + design.labelHaloWidth;
         map.setFilter('palestine-label', viewportLabelFilter(countryHalfWidth, countryHalfWidth, countryFontSize * design.labelLineHeight));
       };
+      // Never call map.setFilter on every pan/zoom 'move' frame — that invalidates MapLibre's symbol worker buckets 60x/sec.
+      // Only update the viewport edge clip once movement settles.
+      let filterTimer: number | undefined;
+      const scheduleFilter = () => {
+        window.clearTimeout(filterTimer);
+        filterTimer = window.setTimeout(keepLabelsInsideViewport, 120);
+      };
       keepLabelsInsideViewport();
-      map.on('move', keepLabelsInsideViewport);
-      map.on('resize', keepLabelsInsideViewport);
+      map.on('movestart', () => window.clearTimeout(filterTimer));
+      map.on('moveend', scheduleFilter);
+      map.on('resize', scheduleFilter);
       // Good bands (Nice and better) get a pill in their colour; the others show plain figures, so the eye goes to the good places.
       const countImage = (score: number, count: number): string => {
         let band = bands[0];

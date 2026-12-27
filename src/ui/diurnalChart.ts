@@ -1,5 +1,7 @@
 // Written by AI on 2026.12.27 by model Gemini 4 Neon.
-// Continuous WeatherSpark-style 10:00 to 21:00 felt-temperature comfort contour across days or months.
+// Continuous WeatherSpark-style 10:00 to 21:00 felt-temperature comfort contour.
+// Canvas draws ONLY the smooth colour field; text, rain dots, and selection frame are crisp HTML overlays
+// so typography is never stretched at any screen width.
 import type { InspectedDay } from '../engine';
 import { el } from './dom';
 
@@ -15,6 +17,13 @@ export const THERMAL_STOPS = [
 function thermalRgb(celsius: number): readonly [number, number, number] {
   for (const stop of THERMAL_STOPS) if (celsius < stop.max) return stop.rgb;
   return THERMAL_STOPS[THERMAL_STOPS.length - 1].rgb;
+}
+
+export function medianOf(values: readonly number[]): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 export type DiurnalColumn = Readonly<{
@@ -40,15 +49,9 @@ export function forecastColumns(days: readonly InspectedDay[], labels: readonly 
 export function yearColumns(months: readonly (readonly InspectedDay[])[], order: readonly number[], labels: readonly string[], selectedMonths: ReadonlySet<number>): DiurnalColumn[] {
   return order.map((monthIndex, idx) => {
     const sample = months[monthIndex] ?? [];
-    const medianAt = (vals: number[]) => {
-      if (!vals.length) return 15;
-      const sorted = [...vals].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-    };
-    const hourlyFeels = Array.from({ length: 12 }, (_, h) => medianAt(sample.map(d => d.hourlyFeels[h])));
-    const feelsAt14 = medianAt(sample.map(d => d.feelsInSunAt14C));
-    const feelsAt21 = medianAt(sample.map(d => d.feelsInShadeAt21C));
+    const hourlyFeels = Array.from({ length: 12 }, (_, h) => medianOf(sample.map(d => d.hourlyFeels[h])));
+    const feelsAt14 = medianOf(sample.map(d => d.feelsInSunAt14C));
+    const feelsAt21 = medianOf(sample.map(d => d.feelsInShadeAt21C));
     const rainMm = sample.length ? sample.reduce((s, d) => s + d.rainMm, 0) / sample.length : 0;
     return {
       label: labels[idx] ?? '',
@@ -77,34 +80,31 @@ export function renderThermalLegend(showRainKey = true): HTMLElement {
 
 export type DiurnalChartOptions = Readonly<{
   columns: readonly DiurnalColumn[];
-  width?: number;
   height?: number;
   showRainDots?: boolean;
   onSelectColumn?: (index: number) => void;
 }>;
 
-/** Draws a smooth bilinear temperature contour canvas with overlaid 14:00 & 21:00 readouts and active window framing. */
+/** Smooth bilinear contour canvas + crisp 1:1 HTML overlay for temperatures, rain dots, and selection frame. */
 export function renderDiurnalChart(options: DiurnalChartOptions): HTMLElement {
-  const { columns, height = 96, showRainDots = true, onSelectColumn } = options;
+  const { columns, height = 86, showRainDots = true, onSelectColumn } = options;
   const wrap = el('div', 'diurnal-wrap');
-  const canvasWrap = el('div', 'diurnal-canvas-wrap');
+  const stage = el('div', 'diurnal-canvas-wrap');
+  stage.style.height = `${height}px`;
+
+  const count = Math.max(1, columns.length);
+  // Canvas renders ONLY the smooth bilinear colour field (zero text drawn on canvas, so CSS scaling never distorts glyphs).
   const canvas = document.createElement('canvas');
   canvas.className = 'diurnal-canvas';
-  const count = Math.max(1, columns.length);
-  const logicalW = options.width ?? Math.max(220, count * 20);
-  const logicalH = height;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  canvas.width = Math.round(logicalW * dpr);
-  canvas.height = Math.round(logicalH * dpr);
-  canvas.style.height = `${logicalH}px`;
+  const wPx = Math.max(160, count * 24);
+  const hPx = 96;
+  canvas.width = wPx;
+  canvas.height = hPx;
 
   const ctx = canvas.getContext('2d')!;
-  const img = ctx.createImageData(canvas.width, canvas.height);
+  const img = ctx.createImageData(wPx, hPx);
   const out = img.data;
-  const wPx = canvas.width;
-  const hPx = canvas.height;
 
-  // Smooth bilinear interpolation across column index (x) and hour 10:00..21:00 (y)
   for (let py = 0; py < hPx; py++) {
     const hr = (py / Math.max(1, hPx - 1)) * 11;
     const h0 = Math.floor(hr);
@@ -122,9 +122,7 @@ export function renderDiurnalChart(options: DiurnalChartOptions): HTMLElement {
       const temp = (t00 * (1 - fx) + t10 * fx) * (1 - fy) + (t01 * (1 - fx) + t11 * fx) * fy;
       const rgb = thermalRgb(temp);
       const colIdx = Math.min(count - 1, Math.floor(px / wPx * count));
-      const selected = columns[colIdx].selected;
-      // Blend unselected columns softly towards paper white so the active stretch stands out cleanly
-      const alpha = selected ? 1 : 0.34;
+      const alpha = columns[colIdx].selected ? 1 : 0.32;
       const idx = 4 * (py * wPx + px);
       out[idx] = Math.round(rgb[0] * alpha + 248 * (1 - alpha));
       out[idx + 1] = Math.round(rgb[1] * alpha + 250 * (1 - alpha));
@@ -134,83 +132,41 @@ export function renderDiurnalChart(options: DiurnalChartOptions): HTMLElement {
   }
   ctx.putImageData(img, 0, 0);
 
-  ctx.scale(dpr, dpr);
-  const colW = logicalW / count;
-
-  // Subtle vertical column separators & horizontal 14:00 / 18:00 dashed guides
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.lineWidth = 0.75;
-  for (let i = 1; i < count; i++) {
-    const x = i * colW;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, logicalH);
-    ctx.stroke();
-  }
-  ctx.setLineDash([2, 3]);
-  ctx.strokeStyle = 'rgba(15, 32, 48, 0.16)';
-  for (const hrFrac of [4 / 11, 8 / 11]) {
-    const y = hrFrac * logicalH;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(logicalW, y);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
-
-  // Crisp frame around the selected contiguous stretch (when a subset is selected)
-  const firstSel = columns.findIndex(c => c.selected);
-  const lastSel = columns.reduce((acc, c, i) => (c.selected ? i : acc), -1);
-  if (firstSel >= 0 && (firstSel > 0 || lastSel < count - 1)) {
-    const fx = firstSel * colW + 1;
-    const fw = (lastSel - firstSel + 1) * colW - 2;
-    ctx.strokeStyle = '#102436';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.roundRect(fx, 1, Math.max(4, fw), logicalH - 2, 4);
-    ctx.stroke();
-  }
-
-  // Overlaid 14:00 & 21:00 temperatures + rain dots on selected columns
-  const selectedCount = columns.filter(c => c.selected).length;
-  const fontSize = count > 10 ? 9.5 : 10.5;
-  ctx.font = `600 ${fontSize}px Barlow, system-ui, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const y14 = (4 / 11) * logicalH;
-  const y21 = logicalH - 10;
+  // Subtle HTML guides & crisp non-distorted column overlay
+  const overlay = el('div', 'diurnal-overlay');
+  overlay.style.gridTemplateColumns = `repeat(${count}, minmax(0, 1fr))`;
 
   columns.forEach((col, index) => {
-    const cx = (index + 0.5) * colW;
+    const cell = el('button', `diurnal-col${col.selected ? ' selected' : ''}`);
+    cell.type = 'button';
+    cell.setAttribute('aria-label', `${col.label}: ${Math.round(col.feelsAt14)}° at 14:00, ${Math.round(col.feelsAt21)}° at 21:00`);
+    if (onSelectColumn) cell.onclick = () => onSelectColumn(index);
+
     if (showRainDots && col.rainMm >= 0.5) {
-      ctx.beginPath();
-      ctx.arc(cx, 8, col.rainMm >= 2 ? 3.2 : 2.5, 0, Math.PI * 2);
-      ctx.fillStyle = col.selected ? '#2669c8' : 'rgba(38, 105, 200, 0.35)';
-      ctx.fill();
-      ctx.lineWidth = 1.2;
-      ctx.strokeStyle = '#ffffff';
-      ctx.stroke();
+      cell.append(el('span', `diurnal-rain-dot${col.rainMm >= 2 ? ' heavy' : ''}`));
     }
-    if (!col.selected) return;
-    // Skip every other label only if ultra-narrow
-    if (colW < 18 && selectedCount > 9 && index % 2 === 1) return;
-    ctx.fillStyle = '#0f2030';
-    ctx.fillText(`${Math.round(col.feelsAt14)}°`, cx, y14);
-    ctx.fillText(`${Math.round(col.feelsAt21)}°`, cx, y21);
+    if (col.selected) {
+      cell.append(
+        el('span', 'diurnal-t14', `${Math.round(col.feelsAt14)}°`),
+        el('span', 'diurnal-t21', `${Math.round(col.feelsAt21)}°`),
+      );
+    }
+    overlay.append(cell);
   });
 
-  if (onSelectColumn) {
-    canvas.style.cursor = 'pointer';
-    canvas.addEventListener('click', event => {
-      const rect = canvas.getBoundingClientRect();
-      const idx = Math.max(0, Math.min(count - 1, Math.floor(((event.clientX - rect.left) / rect.width) * count)));
-      onSelectColumn(idx);
-    });
+  // Selection frame around contiguous selected stretch when a subset is active
+  const firstSel = columns.findIndex(c => c.selected);
+  const lastSel = columns.reduce((acc, c, i) => (c.selected ? i : acc), -1);
+  let frame: HTMLElement | null = null;
+  if (firstSel >= 0 && (firstSel > 0 || lastSel < count - 1)) {
+    frame = el('div', 'diurnal-selection-frame');
+    frame.style.left = `${(firstSel / count) * 100}%`;
+    frame.style.width = `${((lastSel - firstSel + 1) / count) * 100}%`;
   }
 
-  canvasWrap.append(canvas);
+  stage.append(canvas, el('div', 'diurnal-guide-14'), el('div', 'diurnal-guide-18'), overlay);
+  if (frame) stage.append(frame);
 
-  // X-axis column labels aligned directly beneath the canvas
   const labelsRow = el('div', 'diurnal-labels');
   labelsRow.style.gridTemplateColumns = `repeat(${count}, minmax(0, 1fr))`;
   columns.forEach((col, index) => {
@@ -220,6 +176,6 @@ export function renderDiurnalChart(options: DiurnalChartOptions): HTMLElement {
     labelsRow.append(lbl);
   });
 
-  wrap.append(canvasWrap, labelsRow);
+  wrap.append(stage, labelsRow);
   return wrap;
 }

@@ -835,16 +835,24 @@ for (const layer of ['headline-labels', 'city-labels']) {
   map.on('mouseenter', layer, () => { map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', layer, () => { map.getCanvas().style.cursor = ''; });
 }
+let moveLabelTimer: number | undefined;
+map.on('movestart', () => {
+  window.clearTimeout(moveLabelTimer);
+});
 map.on('dragstart', () => { cameraChosen = true; });
 map.on('zoomstart', event => { if (event.originalEvent) cameraChosen = true; });
 map.on('moveend', () => {
   listCandidates = null;
   rememberView();
   if (state.places.length && !state.places[0].slug) updateLink();
-  if (!weatherLoading) {
+  if (weatherLoading) return;
+  window.clearTimeout(moveLabelTimer);
+  // Debounce GeoJSON city-score worker updates so continuous trackpad panning/pinching stays at 60-120 fps.
+  moveLabelTimer = window.setTimeout(() => {
+    if (weatherLoading) return;
     labelCities();
     renderHeadline();
-  }
+  }, 140);
 });
 map.on('idle', () => requestAnimationFrame(() => {
   if (weatherLoading) return;
@@ -856,7 +864,6 @@ map.on('idle', () => requestAnimationFrame(() => {
     renderHeadline();
   }
 }));
-map.on('zoomend', () => { if (!weatherLoading) labelCities(); });
 void weatherMap.citiesReady.then(() => {
   labelCities();
   if (!weatherLoading) renderHeadline();

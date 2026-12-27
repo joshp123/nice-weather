@@ -687,8 +687,72 @@ a { color: inherit; }
 
 .diurnal-cell { padding: 8px 10px 5px; background: var(--surface); min-width: 0; }
 .diurnal-wrap { display: flex; flex-direction: column; gap: 4px; width: 100%; }
-.diurnal-canvas-wrap { border-radius: 6px; overflow: hidden; border: 1px solid rgba(15, 32, 48, 0.08); }
-.diurnal-canvas { display: block; width: 100%; }
+.diurnal-canvas-wrap {
+  position: relative;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(15, 32, 48, 0.08);
+}
+.diurnal-canvas { display: block; width: 100%; height: 100%; }
+.diurnal-guide-14, .diurnal-guide-18 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 1px dashed rgba(15, 32, 48, 0.18);
+  pointer-events: none;
+}
+.diurnal-guide-14 { top: 36.4%; }
+.diurnal-guide-18 { top: 72.7%; }
+.diurnal-overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+}
+.diurnal-col {
+  position: relative;
+  height: 100%;
+  border-right: 1px solid rgba(255, 255, 255, 0.28);
+  cursor: pointer;
+}
+.diurnal-col:last-child { border-right: 0; }
+.diurnal-rain-dot {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  width: 5px;
+  height: 5px;
+  margin-left: -2.5px;
+  border-radius: 50%;
+  background: #2669c8;
+  border: 1px solid #ffffff;
+  opacity: 0.4;
+  pointer-events: none;
+}
+.diurnal-col.selected .diurnal-rain-dot { opacity: 1; }
+.diurnal-rain-dot.heavy { width: 6.5px; height: 6.5px; margin-left: -3.25px; }
+.diurnal-t14, .diurnal-t21 {
+  position: absolute;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: calc(10.5px * var(--ui));
+  line-height: 1;
+  font-weight: var(--weight-bold);
+  color: #0f2030;
+  pointer-events: none;
+  text-shadow: 0 0 3px rgba(255, 255, 255, 0.55);
+}
+.diurnal-t14 { top: 36.4%; transform: translateY(-50%); }
+.diurnal-t21 { bottom: 4px; }
+.diurnal-selection-frame {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border: 1.8px solid #102436;
+  border-radius: 5px;
+  pointer-events: none;
+  z-index: 2;
+}
 .diurnal-labels { display: grid; width: 100%; }
 .diurnal-label {
   text-align: center;
@@ -769,6 +833,7 @@ a { color: inherit; }
 .range-cell-val { font-size: calc(14.5px * var(--ui)); font-weight: var(--weight-bold); color: var(--text); white-space: nowrap; }
 .range-cell-note { font-size: calc(12px * var(--ui)); font-weight: var(--weight-strong); white-space: nowrap; }
 .range-cell-note.note-good { color: var(--tint-good-text); }
+.range-cell-note.note-neutral { color: var(--muted); }
 .range-cell-note.note-bad { color: var(--tint-bad-text); }
 
 .range-track-row {

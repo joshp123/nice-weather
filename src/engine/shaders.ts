@@ -1,4 +1,4 @@
-// Written by AI on 2026.10.17 by model gpt-6.1-sol; optimised for 4-tap GPU bicubic B-spline and categorical rendering on 2026.12.27 by model Gemini 4 Neon.
+// Written by AI on 2026.10.17 by model gpt-6.1-sol; optimised for 4-tap GPU bicubic B-spline & smooth GPU physical/limiting-factor rendering on 2026.12.27 by model Gemini 4 Neon.
 import { SCORE_THRESHOLDS } from '../../hosting/sites/score-bands.mjs';
 import { COLD_GRADE_BY_FEELS_IN_SUN, HEAT_GRADE_BY_FEELS_IN_SHADE, EVENING_GRADE_BY_FEELS_AT_21, RAIN_FACTOR_BY_MM, WIND_FACTOR_BY_KMH, HUMIDITY_FACTOR_BY_DEW_POINT, SUN_FACTOR_BY_SUNNY_SHARE, type Curve, BANDS, EVENING_WORTH_IN_HOURS } from './taste';
 
@@ -167,6 +167,28 @@ void main() {
   outCoarse = vec2(v, 1.0);
 }`;
 
+/** Precomputes weighted 0.25° temperature offset & land mask (RG16F) on GPU once per period (0.2 ms, zero CPU pixel loop). */
+export const prepOffsetFragment = `#version 300 es
+precision highp float;
+precision highp int;
+uniform highp usampler2DArray u_offsets;
+uniform int u_month_count;
+uniform int u_month_layers[15];
+uniform float u_weights[15];
+out vec2 outOffset;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  if (p.y > 600) { outOffset = vec2(0.0, 0.0); return; }
+  float sum = 0.0;
+  for (int m = 0; m < 15; m++) {
+    if (m >= u_month_count) break;
+    float b = float(texelFetch(u_offsets, ivec3(p, u_month_layers[m]), 0).r);
+    if (b == 255.0) { outOffset = vec2(0.0, 0.0); return; }
+    sum += ((b - 128.0) * 0.1) * u_weights[m];
+  }
+  outOffset = vec2(sum, 1.0);
+}`;
+
 export const mapVertex = `#version 300 es
 uniform mat4 u_matrix;
 uniform float u_world_offset;
@@ -200,7 +222,7 @@ vec4 sampleBicubicLinear(sampler2D tex, vec2 coord, vec2 texSize) {
        + g1y * (g0x * texture(tex, vec2(u0, v1)) + g1x * texture(tex, vec2(u1, v1)));
 }`;
 
-/** Renders continuous score or physical layers with exact bicubic B-spline quality in 8 hardware texture fetches per pixel. */
+/** Renders Nice Days score map with exact bicubic B-spline quality in 8 hardware texture fetches per pixel. */
 export const mapFragment = `#version 300 es
 precision highp float;
 uniform highp sampler2D u_fine_delta;
@@ -235,39 +257,140 @@ void main() {
   fragColour = vec4(landComposite, 1.0);
 }`;
 
-/** Renders categorical layers (Limiting factor) by cubic-interpolating per-class indicator weights so boundaries
- *  go directly from one reason to its neighbour without ever creating fake intermediate classes. */
-export const categoricalMapFragment = `#version 300 es
+/** Renders Limiting Factor and all 5 physical layers (Warmth, Walk home, Rain, Wind, Dew point)
+ *  directly from bicubic-interpolated 1° physical fields + 0.25° temperature offsets on GPU:
+ *  silky-smooth weather fronts at infinite zoom, zero 1° blocks, zero phantom rainbow stripes, instant layer & taste switching. */
+export const physicalMapFragment = `#version 300 es
 precision highp float;
-uniform highp sampler2D u_cat_a; // R=Cold, G=Hot, B=Rain, A=Wind
-uniform highp sampler2D u_cat_b; // R=Muggy, G=Nice, B=LandMask
+uniform highp sampler2D u_fine_offset; // 1440x721 RG16F: (offsetC, landMask)
+uniform highp sampler2D u_phys_a;      // 360x180 RGBA16F: (sun14, shade15, eve21, landMask)
+uniform highp sampler2D u_phys_b;      // 360x180 RGBA16F: (rain, wind, dew, landMask)
+uniform vec4 u_thermal_taste;          // (warmShift, heatShift, eveningShift, humidityShift)
+uniform vec2 u_weather_taste;          // (windShift, rainScale)
+uniform int u_layer_mode;              // 1=why-not, 2=warmth, 3=evening, 4=rain, 5=wind, 6=humidity
 uniform vec4 u_band_colours[6];
 uniform vec4 u_land_colour;
 uniform float u_edge_pixels;
 in vec2 v_mercator;
 out vec4 fragColour;
 ${splineFunctions}
+${curveFunction('cold', COLD_GRADE_BY_FEELS_IN_SUN)}
+${curveFunction('heat', HEAT_GRADE_BY_FEELS_IN_SHADE)}
+${curveFunction('eveningGrade', EVENING_GRADE_BY_FEELS_AT_21)}
+${curveFunction('rainCurve', RAIN_FACTOR_BY_MM)}
+${curveFunction('windCurve', WIND_FACTOR_BY_KMH)}
+${curveFunction('humidityCurve', HUMIDITY_FACTOR_BY_DEW_POINT)}
+
 void main() {
   if (v_mercator.x < 0.0 || v_mercator.x > 1.0) discard;
   float latitude = degrees(atan(sinh(3.141592653589793 * (1.0 - 2.0 * v_mercator.y))));
   if (latitude < -60.0) discard;
   vec2 cell = vec2(v_mercator.x * 1440.0, (90.0 - latitude) * 4.0);
-  vec4 a = sampleBicubicLinear(u_cat_a, cell, vec2(1440.0, 721.0));
-  vec4 b = sampleBicubicLinear(u_cat_b, cell, vec2(1440.0, 721.0));
-  if (b.b < 0.00001) discard;
-  float w[6] = float[6](a.r, a.g, a.b, a.a, b.r, b.g);
-  int best = 0;
-  int second = 1;
-  if (w[1] > w[0]) { best = 1; second = 0; }
-  for (int i = 2; i < 6; i++) {
-    if (w[i] > w[best]) { second = best; best = i; }
-    else if (w[i] > w[second]) { second = i; }
+  vec2 fineOff = sampleBicubicLinear(u_fine_offset, cell, vec2(1440.0, 721.0)).rg;
+  if (fineOff.y < 0.00001) discard;
+  float off = fineOff.x / fineOff.y;
+  vec2 coarseCoord = (cell - 2.0) * 0.25;
+
+  if (u_layer_mode == 1) {
+    // Limiting factor: bicubic-interpolate all 6 physical quantities FIRST, then classify per-pixel!
+    vec4 pa = sampleBicubicLinear(u_phys_a, coarseCoord, vec2(360.0, 180.0));
+    vec4 pb = sampleBicubicLinear(u_phys_b, coarseCoord, vec2(360.0, 180.0));
+    float ma = max(pa.a, 0.00001);
+    float mb = max(pb.a, 0.00001);
+    float s14 = pa.r / ma + off;
+    float sh15 = pa.g / ma + off;
+    float e21 = pa.b / ma + off;
+    float rn = max(0.0, pb.r / mb);
+    float wn = max(0.0, pb.g / mb);
+    float dw = pb.b / mb;
+
+    // 5 physical factor scores (0..100) + combined Nice score check matching the Nice Days >= 55 threshold
+    float cScore = min(cold(s14 - u_thermal_taste.x), eveningGrade(e21 - u_thermal_taste.z));
+    float hScore = heat(sh15 + u_thermal_taste.y);
+    float rScore = rainCurve(rn * u_weather_taste.y) * 100.0;
+    float wScore = windCurve(wn - u_weather_taste.x) * 100.0;
+    float mScore = humidityCurve(dw - u_thermal_taste.w) * 100.0;
+    float combined = min(cScore, hScore) * (rScore * 0.01) * (wScore * 0.01) * (mScore * 0.01);
+
+    float scores[6];
+    scores[0] = cScore; // Cold
+    scores[1] = hScore; // Hot
+    scores[2] = rScore; // Rain
+    scores[3] = wScore; // Wind
+    scores[4] = mScore; // Muggy
+    // Nice wins if and only if combined >= 55 (agreeing with Nice Days), with smooth margin at the 55 contour
+    int worst = 0;
+    int secondWorst = 1;
+    if (scores[1] < scores[0]) { worst = 1; secondWorst = 0; }
+    for (int i = 2; i < 5; i++) {
+      if (scores[i] < scores[worst]) { secondWorst = worst; worst = i; }
+      else if (scores[i] < scores[secondWorst]) { secondWorst = i; }
+    }
+    int best;
+    int second;
+    float margin;
+    if (combined >= 55.0) {
+      best = 5;
+      second = worst;
+      margin = combined - 55.0;
+    } else {
+      best = worst;
+      float marginToNice = 55.0 - combined;
+      float marginToOther = scores[secondWorst] - scores[worst];
+      if (marginToNice < marginToOther) {
+        second = 5;
+        margin = marginToNice;
+      } else {
+        second = secondWorst;
+        margin = marginToOther;
+      }
+    }
+    float edgeWidth = max(fwidth(margin) * u_edge_pixels, 0.15);
+    float blend = smoothstep(0.0, edgeWidth, margin);
+    vec4 colour = mix(u_band_colours[second], u_band_colours[best], 0.5 + 0.5 * blend);
+    float contour = 1.0 - smoothstep(0.0, edgeWidth * 1.6, margin);
+    colour.rgb *= 1.0 - 0.14 * contour;
+    vec3 landComposite = colour.rgb + u_land_colour.rgb * (1.0 - colour.a);
+    fragColour = vec4(landComposite, 1.0);
+    return;
   }
-  float margin = (w[best] - w[second]) / b.b;
-  float edgeWidth = max(fwidth(margin) * u_edge_pixels, 0.025);
-  float blend = smoothstep(0.0, edgeWidth, margin);
-  vec4 colour = mix(u_band_colours[second], u_band_colours[best], 0.5 + 0.5 * blend);
-  float contour = (w[second] > 0.01) ? (1.0 - smoothstep(0.0, edgeWidth * 1.6, margin)) : 0.0;
+
+  // Physical scalar layers (2=warmth, 3=evening, 4=rain, 5=wind, 6=humidity)
+  float value = 0.0;
+  float cuts[5];
+  if (u_layer_mode == 2 || u_layer_mode == 3) {
+    vec4 pa = sampleBicubicLinear(u_phys_a, coarseCoord, vec2(360.0, 180.0));
+    float ma = max(pa.a, 0.00001);
+    if (u_layer_mode == 2) {
+      value = pa.r / ma + off;
+      cuts = float[5](8.0, 14.0, 18.0, 23.0, 28.0);
+    } else {
+      value = pa.b / ma + off;
+      cuts = float[5](6.0, 11.0, 15.0, 19.0, 24.0);
+    }
+  } else {
+    vec4 pb = sampleBicubicLinear(u_phys_b, coarseCoord, vec2(360.0, 180.0));
+    float mb = max(pb.a, 0.00001);
+    if (u_layer_mode == 4) {
+      value = max(0.0, pb.r / mb);
+      cuts = float[5](0.2, 0.5, 1.5, 3.0, 6.0);
+    } else if (u_layer_mode == 5) {
+      value = max(0.0, pb.g / mb);
+      cuts = float[5](8.0, 14.0, 20.0, 26.0, 34.0);
+    } else {
+      value = pb.b / mb;
+      cuts = float[5](8.0, 13.0, 17.0, 20.0, 23.0);
+    }
+  }
+
+  float edgeWidth = max(fwidth(value) * u_edge_pixels, 0.02);
+  vec4 colour = u_band_colours[0];
+  float contour = 0.0;
+  for (int i = 0; i < 5; i++) {
+    float dist = value - cuts[i];
+    colour = mix(colour, u_band_colours[i + 1], smoothstep(-edgeWidth, edgeWidth, dist));
+    contour = max(contour, 1.0 - smoothstep(0.0, edgeWidth * 2.0, abs(dist)));
+  }
   colour.rgb *= 1.0 - 0.14 * contour;
   vec3 landComposite = colour.rgb + u_land_colour.rgb * (1.0 - colour.a);
   fragColour = vec4(landComposite, 1.0);

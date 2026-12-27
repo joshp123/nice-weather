@@ -1,7 +1,8 @@
 // Written by AI on 2026.12.27 by model Gemini 4 Neon.
-// Shared fixed-scale range bars with an unmistakable two-colour grammar:
-// Green = inside your nice taste zone, Coral red = outside your nice taste zone, crisp cutoff tick = your setting.
+// Shared fixed-scale range bars with strict green (good) vs red (outside taste) grammar,
+// using identical month medians as the diurnal chart so every figure agrees across the card.
 import type { InspectedDay, Taste } from '../engine';
+import { medianOf } from './diurnalChart';
 import { el } from './dom';
 
 export type RangeMetricId = 'sunShade' | 'walkHome' | 'rain' | 'wind' | 'humidity';
@@ -41,12 +42,12 @@ export type PlaceRangeSummary = Readonly<{
   kind: 'forecast' | 'climate';
   dayCount: number;
   monthCount: number;
-  sun: Distribution & Readonly<{ minLabel: string }>;
-  shade: Distribution & Readonly<{ maxLabel: string }>;
-  walk: Distribution & Readonly<{ minLabel: string; maxLabel: string }>;
-  rain: Distribution & Readonly<{ wetDays: number; wetDaysPerMonth: number; maxLabel: string }>;
-  wind: Distribution & Readonly<{ maxLabel: string }>;
-  dew: Distribution & Readonly<{ maxLabel: string }>;
+  sun: Distribution & Readonly<{ minVal: number; minLabel: string }>;
+  shade: Distribution & Readonly<{ maxVal: number; maxLabel: string }>;
+  walk: Distribution & Readonly<{ minVal: number; minLabel: string; maxVal: number; maxLabel: string }>;
+  rain: Distribution & Readonly<{ wetDays: number; wetDaysPerMonth: number; maxVal: number; maxLabel: string }>;
+  wind: Distribution & Readonly<{ maxVal: number; maxLabel: string }>;
+  dew: Distribution & Readonly<{ maxVal: number; maxLabel: string }>;
 }>;
 
 function quantile(sorted: readonly number[], q: number): number {
@@ -94,35 +95,36 @@ export function summarizeForecastRange(days: readonly InspectedDay[], labels: re
     kind: 'forecast',
     dayCount: days.length,
     monthCount: 0,
-    sun: { ...summarizeValues(days.map(d => d.feelsInSunAt14C), false), minLabel: `${Math.round(sunMin.val)}° · ${sunMin.label}` },
-    shade: { ...summarizeValues(days.map(d => d.feelsInShadeAt15C), false), maxLabel: `${Math.round(shadeMax.val)}° · ${shadeMax.label}` },
-    walk: { ...summarizeValues(days.map(d => d.feelsInShadeAt21C), false), minLabel: `${Math.round(walkMin.val)}° · ${walkMin.label}`, maxLabel: `${Math.round(walkMax.val)}° · ${walkMax.label}` },
-    rain: { ...summarizeValues(days.map(d => d.rainMm), false), wetDays, wetDaysPerMonth: 0, maxLabel: `${rainMax.val.toFixed(1)} mm · ${rainMax.label}` },
-    wind: { ...summarizeValues(days.map(d => d.windKmh), false), maxLabel: `${Math.round(windMax.val)} km/h · ${windMax.label}` },
-    dew: { ...summarizeValues(days.map(d => d.dewPointC), false), maxLabel: `${Math.round(dewMax.val)}° · ${dewMax.label}` },
+    sun: { ...summarizeValues(days.map(d => d.feelsInSunAt14C), false), minVal: sunMin.val, minLabel: `${Math.round(sunMin.val)}° · ${sunMin.label}` },
+    shade: { ...summarizeValues(days.map(d => d.feelsInShadeAt15C), false), maxVal: shadeMax.val, maxLabel: `${Math.round(shadeMax.val)}° · ${shadeMax.label}` },
+    walk: { ...summarizeValues(days.map(d => d.feelsInShadeAt21C), false), minVal: walkMin.val, minLabel: `${Math.round(walkMin.val)}° · ${walkMin.label}`, maxVal: walkMax.val, maxLabel: `${Math.round(walkMax.val)}° · ${walkMax.label}` },
+    rain: { ...summarizeValues(days.map(d => d.rainMm), false), wetDays, wetDaysPerMonth: 0, maxVal: rainMax.val, maxLabel: `${rainMax.val.toFixed(1)} mm · ${rainMax.label}` },
+    wind: { ...summarizeValues(days.map(d => d.windKmh), false), maxVal: windMax.val, maxLabel: `${Math.round(windMax.val)} km/h · ${windMax.label}` },
+    dew: { ...summarizeValues(days.map(d => d.dewPointC), false), maxVal: dewMax.val, maxLabel: `${Math.round(dewMax.val)}° · ${dewMax.label}` },
   };
 }
 
 export function summarizeClimateRange(months: readonly (readonly InspectedDay[])[], selectedMonthNumbers: readonly number[], monthNames: readonly string[]): PlaceRangeSummary {
   const flat: InspectedDay[] = [];
-  const monthMeans = selectedMonthNumbers.map(m => {
+  // Use the exact same per-month median as the diurnal chart so chart labels and row extremes always match.
+  const monthStats = selectedMonthNumbers.map(m => {
     const sample = months[m - 1] ?? [];
     flat.push(...sample);
-    const mean = (fn: (d: InspectedDay) => number) => sample.length ? sample.reduce((s, d) => s + fn(d), 0) / sample.length : 0;
+    const rainMean = sample.length ? sample.reduce((s, d) => s + d.rainMm, 0) / sample.length : 0;
     return {
       name: monthNames[m - 1] ?? '',
-      sun: mean(d => d.feelsInSunAt14C),
-      shade: mean(d => d.feelsInShadeAt15C),
-      walk: mean(d => d.feelsInShadeAt21C),
-      rain: mean(d => d.rainMm),
-      wind: mean(d => d.windKmh),
-      dew: mean(d => d.dewPointC),
+      sun: medianOf(sample.map(d => d.feelsInSunAt14C)),
+      shade: medianOf(sample.map(d => d.feelsInShadeAt15C)),
+      walk: medianOf(sample.map(d => d.feelsInShadeAt21C)),
+      rain: rainMean,
+      wind: medianOf(sample.map(d => d.windKmh)),
+      dew: medianOf(sample.map(d => d.dewPointC)),
       wetShare: sample.length ? sample.filter(d => d.rainMm >= 0.5).length / sample.length : 0,
     };
   });
-  const pickMonth = (fn: (m: typeof monthMeans[number]) => number, mode: 'min' | 'max') => {
-    let best = monthMeans[0];
-    for (const m of monthMeans) if (mode === 'min' ? fn(m) < fn(best) : fn(m) > fn(best)) best = m;
+  const pickMonth = (fn: (m: typeof monthStats[number]) => number, mode: 'min' | 'max') => {
+    let best = monthStats[0];
+    for (const m of monthStats) if (mode === 'min' ? fn(m) < fn(best) : fn(m) > fn(best)) best = m;
     return best;
   };
   const coolSun = pickMonth(m => m.sun, 'min');
@@ -132,18 +134,18 @@ export function summarizeClimateRange(months: readonly (readonly InspectedDay[])
   const wetMonth = pickMonth(m => m.rain, 'max');
   const windyMonth = pickMonth(m => m.wind, 'max');
   const humidMonth = pickMonth(m => m.dew, 'max');
-  const avgWetShare = monthMeans.reduce((s, m) => s + m.wetShare, 0) / Math.max(1, monthMeans.length);
+  const avgWetShare = monthStats.reduce((s, m) => s + m.wetShare, 0) / Math.max(1, monthStats.length);
 
   return {
     kind: 'climate',
     dayCount: flat.length,
     monthCount: selectedMonthNumbers.length,
-    sun: { ...summarizeValues(flat.map(d => d.feelsInSunAt14C), true), minLabel: `${Math.round(coolSun.sun)}° · ${coolSun.name}` },
-    shade: { ...summarizeValues(flat.map(d => d.feelsInShadeAt15C), true), maxLabel: `${Math.round(hotShade.shade)}° · ${hotShade.name}` },
-    walk: { ...summarizeValues(flat.map(d => d.feelsInShadeAt21C), true), minLabel: `${Math.round(coolWalk.walk)}° · ${coolWalk.name}`, maxLabel: `${Math.round(hotWalk.walk)}° · ${hotWalk.name}` },
-    rain: { ...summarizeValues(flat.map(d => d.rainMm), true), wetDays: Math.round(avgWetShare * 30.4 * selectedMonthNumbers.length), wetDaysPerMonth: Math.round(avgWetShare * 30.4), maxLabel: `${wetMonth.rain.toFixed(1)} mm/d · ${wetMonth.name}` },
-    wind: { ...summarizeValues(flat.map(d => d.windKmh), true), maxLabel: `${Math.round(windyMonth.wind)} km/h · ${windyMonth.name}` },
-    dew: { ...summarizeValues(flat.map(d => d.dewPointC), true), maxLabel: `${Math.round(humidMonth.dew)}° · ${humidMonth.name}` },
+    sun: { ...summarizeValues(flat.map(d => d.feelsInSunAt14C), true), minVal: coolSun.sun, minLabel: `${Math.round(coolSun.sun)}° · ${coolSun.name}` },
+    shade: { ...summarizeValues(flat.map(d => d.feelsInShadeAt15C), true), maxVal: hotShade.shade, maxLabel: `${Math.round(hotShade.shade)}° · ${hotShade.name}` },
+    walk: { ...summarizeValues(flat.map(d => d.feelsInShadeAt21C), true), minVal: coolWalk.walk, minLabel: `${Math.round(coolWalk.walk)}° · ${coolWalk.name}`, maxVal: hotWalk.walk, maxLabel: `${Math.round(hotWalk.walk)}° · ${hotWalk.name}` },
+    rain: { ...summarizeValues(flat.map(d => d.rainMm), true), wetDays: Math.round(avgWetShare * 30.4 * selectedMonthNumbers.length), wetDaysPerMonth: Math.round(avgWetShare * 30.4), maxVal: wetMonth.rain, maxLabel: `${wetMonth.rain.toFixed(1)} mm/d · ${wetMonth.name}` },
+    wind: { ...summarizeValues(flat.map(d => d.windKmh), true), maxVal: windyMonth.wind, maxLabel: `${Math.round(windyMonth.wind)} km/h · ${windyMonth.name}` },
+    dew: { ...summarizeValues(flat.map(d => d.dewPointC), true), maxVal: humidMonth.dew, maxLabel: `${Math.round(humidMonth.dew)}° · ${humidMonth.name}` },
   };
 }
 
@@ -162,7 +164,6 @@ type TrackOptions = Readonly<{
   showWhiskers: boolean;
 }>;
 
-/** Renders one fixed-scale track: pale green nice zone, crisp threshold cutoffs, green-good / red-bad range capsule, dark average dot. */
 function renderTrack(opts: TrackOptions): HTMLElement {
   const { tag, min, max, lowLabel, highLabel, goodMin, goodMax, dist, showWhiskers } = opts;
   const pct = (v: number) => Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100));
@@ -171,14 +172,12 @@ function renderTrack(opts: TrackOptions): HTMLElement {
 
   const track = el('div', 'range-track');
 
-  // Shaded green comfort zone
   const zone = el('div', 'range-zone');
   const zL = pct(goodMin), zR = pct(goodMax);
   zone.style.left = `${zL}%`;
   zone.style.width = `${Math.max(1, zR - zL)}%`;
   track.append(zone);
 
-  // Crisp vertical threshold cutoffs where the nice zone starts/ends inside the axis
   for (const edge of [goodMin, goodMax]) {
     if (edge > min + 0.01 && edge < max - 0.01) {
       const tick = el('div', 'range-cutoff');
@@ -227,7 +226,7 @@ function renderTrack(opts: TrackOptions): HTMLElement {
   return row;
 }
 
-/** Renders one city's cell for a metric row with plain good/bad verdict and consistent green/red tracks. */
+/** Renders one city's cell for a metric row: verdict reflects the actual period typical value against your setting. */
 export function renderRangeCell(metric: RangeMetricId, summary: PlaceRangeSummary, taste: Taste): HTMLElement {
   const warmFloor = 23 + taste.warmShift;
   const heatCeil = 28 - taste.heatShift;
@@ -238,21 +237,23 @@ export function renderRangeCell(metric: RangeMetricId, summary: PlaceRangeSummar
 
   let primary = '';
   let verdict = '';
-  let bad = false;
+  let tone: 'good' | 'neutral' | 'bad' = 'good';
   const tracks: HTMLElement[] = [];
 
   if (metric === 'sunShade') {
     primary = `${Math.round(summary.sun.center)}° / ${Math.round(summary.shade.center)}°`;
-    const tooHot = summary.shade.high > heatCeil + 1;
-    const tooCold = summary.sun.center < warmFloor - 1 || summary.sun.low < warmFloor - 4;
-    if (tooHot) {
+    if (summary.shade.center > heatCeil || summary.shade.maxVal > heatCeil + 3) {
       verdict = `Too hot · ${summary.shade.maxLabel}`;
-      bad = true;
-    } else if (tooCold) {
+      tone = 'bad';
+    } else if (summary.sun.center < warmFloor - 1) {
       verdict = `Too cool · ${summary.sun.minLabel}`;
-      bad = true;
+      tone = 'bad';
+    } else if (summary.sun.minVal < warmFloor - 1) {
+      verdict = `Coolest ${summary.sun.minLabel}`;
+      tone = 'neutral';
     } else {
-      verdict = 'Good warmth';
+      verdict = 'Warm';
+      tone = 'good';
     }
     tracks.push(
       renderTrack({ tag: 'Sun', min: -10, max: 45, lowLabel: '-10°', highLabel: '45°', goodMin: warmFloor, goodMax: 45, dist: summary.sun, showWhiskers }),
@@ -260,16 +261,18 @@ export function renderRangeCell(metric: RangeMetricId, summary: PlaceRangeSummar
     );
   } else if (metric === 'walkHome') {
     primary = `${Math.round(summary.walk.center)}°`;
-    const tooHot = summary.walk.high > heatCeil + 1;
-    const tooCold = summary.walk.center < eveFloor - 1 || summary.walk.low < eveFloor - 4;
-    if (tooHot) {
+    if (summary.walk.center > heatCeil) {
       verdict = `Too warm · ${summary.walk.maxLabel}`;
-      bad = true;
-    } else if (tooCold) {
+      tone = 'bad';
+    } else if (summary.walk.center < eveFloor - 2) {
       verdict = `Too cool · ${summary.walk.minLabel}`;
-      bad = true;
+      tone = 'bad';
+    } else if (summary.walk.center < eveFloor || summary.walk.minVal < eveFloor - 3) {
+      verdict = `Coolest ${summary.walk.minLabel}`;
+      tone = 'neutral';
     } else {
-      verdict = 'Pleasant evening';
+      verdict = 'Pleasant';
+      tone = 'good';
     }
     tracks.push(renderTrack({ min: -10, max: 35, lowLabel: '-10°', highLabel: '35°', goodMin: eveFloor, goodMax: heatCeil, dist: summary.walk, showWhiskers }));
   } else if (metric === 'rain') {
@@ -277,47 +280,59 @@ export function renderRangeCell(metric: RangeMetricId, summary: PlaceRangeSummar
       primary = summary.rain.wetDays === 0 ? '0 wet days' : summary.rain.wetDays === 1 ? '1 wet day' : `${summary.rain.wetDays} wet days`;
       if (summary.rain.wetDays === 0) {
         verdict = 'Dry';
-      } else if (summary.rain.wetDays >= 2 || summary.rain.high >= 2) {
+        tone = 'good';
+      } else if (summary.rain.wetDays >= 2 || summary.rain.maxVal >= 2.5) {
         verdict = `Wet · ${summary.rain.maxLabel}`;
-        bad = true;
+        tone = 'bad';
       } else {
         verdict = `Light · ${summary.rain.maxLabel}`;
+        tone = 'neutral';
       }
     } else {
       primary = `≈${summary.rain.wetDaysPerMonth} wet days/mo`;
-      if (summary.rain.wetDaysPerMonth >= 8 || summary.rain.high >= 2) {
-        verdict = `Wet · ${summary.rain.maxLabel}`;
-        bad = true;
+      if (summary.rain.wetDaysPerMonth <= 4) {
+        verdict = 'Mostly dry';
+        tone = 'good';
+      } else if (summary.rain.wetDaysPerMonth <= 7) {
+        verdict = `Some rain · ${summary.rain.maxLabel}`;
+        tone = 'neutral';
       } else {
-        verdict = `Mostly dry · ${summary.rain.maxLabel}`;
+        verdict = `Wet · ${summary.rain.maxLabel}`;
+        tone = 'bad';
       }
     }
     tracks.push(renderTrack({ min: 0, max: 15, lowLabel: '0', highLabel: '15', goodMin: 0, goodMax: 0.5, dist: summary.rain, showWhiskers }));
   } else if (metric === 'wind') {
     primary = `${Math.round(summary.wind.center)} km/h`;
-    if (summary.wind.center > windCeil + 2 || summary.wind.high > windCeil + 10) {
+    if (summary.wind.center > windCeil + 1) {
       verdict = `Windy · ${summary.wind.maxLabel}`;
-      bad = true;
-    } else if (summary.wind.high <= windCeil) {
-      verdict = 'Calm';
+      tone = 'bad';
+    } else if (summary.wind.maxVal > windCeil + 4) {
+      verdict = `Up to ${summary.wind.maxLabel}`;
+      tone = 'neutral';
     } else {
-      verdict = `Breezy · ${summary.wind.maxLabel}`;
+      verdict = 'Calm';
+      tone = 'good';
     }
     tracks.push(renderTrack({ min: 0, max: 45, lowLabel: '0', highLabel: '45', goodMin: 0, goodMax: windCeil, dist: summary.wind, showWhiskers }));
   } else {
     primary = `${Math.round(summary.dew.center)}°`;
-    if (summary.dew.center > dewCeil + 1 || summary.dew.high > dewCeil + 4) {
+    if (summary.dew.center > dewCeil + 1) {
       verdict = summary.dew.center >= dewCeil + 4 ? 'Muggy' : `Humid · ${summary.dew.maxLabel}`;
-      bad = true;
+      tone = 'bad';
+    } else if (summary.dew.maxVal > dewCeil + 2) {
+      verdict = `Up to ${summary.dew.maxLabel}`;
+      tone = 'neutral';
     } else {
       verdict = 'Comfortable';
+      tone = 'good';
     }
     tracks.push(renderTrack({ min: -10, max: 30, lowLabel: '-10°', highLabel: '30°', goodMin: -10, goodMax: dewCeil, dist: summary.dew, showWhiskers }));
   }
 
   const head = el('div', 'range-cell-head',
     el('strong', 'range-cell-val', primary),
-    el('span', `range-cell-note ${bad ? 'note-bad' : 'note-good'}`, verdict),
+    el('span', `range-cell-note note-${tone}`, verdict),
   );
-  return el('div', `range-cell${bad ? ' tint-bad' : ''}`, head, ...tracks);
+  return el('div', `range-cell${tone === 'bad' ? ' tint-bad' : ''}`, head, ...tracks);
 }
