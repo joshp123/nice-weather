@@ -26,7 +26,7 @@ export type InspectedPlaceView = Readonly<{
   place: Place;
   verdict: PointVerdict | null;
   forecastDays: readonly InspectedDay[] | null;
-  yearMonths: readonly (readonly InspectedDay[])[] | null;
+  yearMonths: readonly (readonly InspectedDay[] | null)[] | null;
   loading: boolean;
 }>;
 
@@ -122,14 +122,19 @@ function buildPlaceDiurnal(
       },
     });
   }
-  if (!item.yearMonths || item.yearMonths.length !== 12) return el('div', 'chart-skeleton', 'Loading typical year…');
-  const cols = yearColumns(item.yearMonths, monthOrder, monthShortOrdered, selectedMonthSet);
+  if (!item.yearMonths) return el('div', 'chart-skeleton', 'Loading typical year…');
+  const selectedLoaded = [...selectedMonthSet].every(m => Boolean(item.yearMonths?.[m - 1]?.length));
+  if (!selectedLoaded) return el('div', 'chart-skeleton', 'Loading typical year…');
+  const allLoaded = item.yearMonths.length === 12 && item.yearMonths.every(m => Boolean(m?.length));
+  const visibleOrder = allLoaded ? monthOrder : monthOrder.filter(idx => selectedMonthSet.has(idx + 1));
+  const visibleLabels = visibleOrder.map(idx => (visibleOrder.length <= 6 ? MONTH_SHORT[idx] : MONTH_SHORT[idx].slice(0, 1)));
+  const cols = yearColumns(item.yearMonths, visibleOrder, visibleLabels, selectedMonthSet);
   return renderDiurnalChart({
     columns: cols,
     height,
     showRainDots: false,
     onSelectColumn: colIdx => {
-      const month = (monthOrder[colIdx] + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
+      const month = (visibleOrder[colIdx] + 1) as 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12;
       actions.setPeriod({ kind: 'month', month });
     },
   });
@@ -203,7 +208,7 @@ export function renderInspector(view: InspectorView, actions: Actions): HTMLElem
 
     const summary = forecastMode
       ? (item.forecastDays?.length ? summarizeForecastRange(item.forecastDays.slice(fStart, fEnd + 1), forecastDateLabels.slice(fStart, fEnd + 1)) : null)
-      : (item.yearMonths?.length === 12 ? summarizeClimateRange(item.yearMonths, selectedMonths, MONTH_NAMES) : null);
+      : (item.yearMonths && selectedMonths.every(m => Boolean(item.yearMonths?.[m - 1]?.length)) ? summarizeClimateRange(item.yearMonths, selectedMonths, MONTH_NAMES) : null);
 
     const rows = el('div', 'single-range-list');
     for (const spec of RANGE_ROW_SPECS) {
@@ -293,7 +298,7 @@ export function renderInspector(view: InspectorView, actions: Actions): HTMLElem
       const slice = item.forecastDays.slice(fStart, fEnd + 1);
       return slice.length ? summarizeForecastRange(slice, forecastDateLabels.slice(fStart, fEnd + 1)) : null;
     }
-    if (!item.yearMonths || item.yearMonths.length !== 12) return null;
+    if (!item.yearMonths || !selectedMonths.every(m => Boolean(item.yearMonths?.[m - 1]?.length))) return null;
     return summarizeClimateRange(item.yearMonths, selectedMonths, MONTH_NAMES);
   });
 

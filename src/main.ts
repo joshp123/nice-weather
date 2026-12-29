@@ -87,7 +87,8 @@ let openPanels = '';
 let remainingCitiesRequested = false;
 let remainingCitiesReady = false;
 let forecastRecordsReady = false;
-let climateRecordsReady = false;
+const loadedClimateRecordKeys = new Set<string>();
+const pendingClimateRecordKeys = new Set<string>();
 let dataVersion = 0;
 const placeRequests = new Map<string, number>();
 let placeReqSeq = 0;
@@ -192,14 +193,18 @@ function ensureInspectorRecords(): void {
       }).catch(showProblem);
     }
   } else {
-    void engine.prepareYear().then(() => { dataVersion++; render(); }).catch(() => {});
-    if (!climateRecordsReady) {
-      void engine.prepareClimateRecords().then(() => {
-        climateRecordsReady = true;
-        dataVersion++;
-        render();
-      }).catch(showProblem);
-    }
+    const key = periodWord(state.period);
+    if (loadedClimateRecordKeys.has(key) || loadedClimateRecordKeys.has('year') || pendingClimateRecordKeys.has(key)) return;
+    pendingClimateRecordKeys.add(key);
+    void engine.preparePeriodRecords(state.period).then(() => {
+      pendingClimateRecordKeys.delete(key);
+      loadedClimateRecordKeys.add(key);
+      dataVersion++;
+      render();
+    }).catch(error => {
+      pendingClimateRecordKeys.delete(key);
+      showProblem(error);
+    });
   }
 }
 
@@ -485,13 +490,17 @@ function labelCities(): void {
   if (weatherLoading) return;
   updateHeadline();
   const priority = new Set(rankedPlaces.slice(0, 3).map(place => place.slug));
-  const bounds = map.getBounds(), closeZoom = map.getZoom() >= 8;
-  const longitudeWidth = bounds.getEast() - bounds.getWest(), paddedWest = bounds.getWest() - longitudeWidth / 4, paddedLongitudeWidth = longitudeWidth * 1.5;
+  const bounds = map.getBounds();
+  const longitudeWidth = bounds.getEast() - bounds.getWest();
+  const paddedWest = bounds.getWest() - longitudeWidth / 4;
+  const paddedLongitudeWidth = longitudeWidth * 1.5;
   const latitudePadding = (bounds.getNorth() - bounds.getSouth()) / 4;
+  const south = Math.max(-90, bounds.getSouth() - latitudePadding);
+  const north = Math.min(90, bounds.getNorth() + latitudePadding);
+  const filterLongitude = paddedLongitudeWidth < 360;
   const labelCandidates = weatherMap.labelCandidates().filter(place => {
-    if (!closeZoom) return true;
-    if (place.latitude < bounds.getSouth() - latitudePadding || place.latitude > bounds.getNorth() + latitudePadding) return false;
-    return paddedLongitudeWidth >= 360 || ((place.longitude - paddedWest) % 360 + 360) % 360 <= paddedLongitudeWidth;
+    if (place.latitude < south || place.latitude > north) return false;
+    return !filterLongitude || (((place.longitude - paddedWest) % 360) + 360) % 360 <= paddedLongitudeWidth;
   });
   const cities = [...new Map([...labelCandidates, ...weatherMap.visibleCities().filter(place => priority.has(place.slug))].map(place => [place.slug, place])).values()];
   const counts = engine.countPoints(cities);
@@ -730,7 +739,7 @@ function render(): void {
   renderList();
 
   // 4. Unified 1-to-3 place inspector (never torn down during map pan/zoom)
-  const inspectorKey = `${placesKey}|${pWord}|${slidersKey}|${state.expanded}|${dataVersion}|${forecastRecordsReady}|${climateRecordsReady}|${updatingForTaste}|${periodProblem ?? ''}`;
+  const inspectorKey = `${placesKey}|${pWord}|${slidersKey}|${state.expanded}|${dataVersion}|${forecastRecordsReady}|${loadedClimateRecordKeys.size}|${updatingForTaste}|${periodProblem ?? ''}`;
   if (inspectorKey !== lastInspectorKey) {
     lastInspectorKey = inspectorKey;
     if (state.places.length > 0) {

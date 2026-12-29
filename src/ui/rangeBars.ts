@@ -104,7 +104,7 @@ export function summarizeForecastRange(days: readonly InspectedDay[], labels: re
   };
 }
 
-export function summarizeClimateRange(months: readonly (readonly InspectedDay[])[], selectedMonthNumbers: readonly number[], monthNames: readonly string[]): PlaceRangeSummary {
+export function summarizeClimateRange(months: readonly (readonly InspectedDay[] | null)[], selectedMonthNumbers: readonly number[], monthNames: readonly string[]): PlaceRangeSummary {
   const flat: InspectedDay[] = [];
   // Use the exact same per-month median as the diurnal chart so chart labels and row extremes always match.
   const monthStats = selectedMonthNumbers.map(m => {

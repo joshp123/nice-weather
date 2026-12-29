@@ -166,8 +166,15 @@ export function renderTimeRail(view: TimeRailView, actions: Actions): HTMLElemen
       bars.append(el('span', 'rail-score-bar empty'));
     }
 
+    const labelEl = forecastMode
+      ? el('div', 'rail-cell-label', el('span', 'rail-wk', topText), subText ? el('b', 'rail-day', subText) : null)
+      : el('div', 'rail-cell-label',
+          el('span', 'rail-month-full', MONTH_SHORT[i]),
+          el('span', 'rail-month-short', MONTH_SHORT[i].slice(0, 1)),
+        );
+
     const cell = el('div', `rail-cell${selected ? ' selected' : ''}`,
-      el('div', 'rail-cell-label', el('span', 'rail-wk', topText), subText ? el('b', 'rail-day', subText) : null),
+      labelEl,
       bars,
     );
     cell.dataset.index = String(i);

@@ -1022,7 +1022,11 @@ a { color: inherit; }
 }
 .rail-wk { color: var(--muted); font-weight: var(--weight-strong); }
 .rail-day { color: var(--text); font-weight: var(--weight-bold); }
-.rail-cell.selected .rail-wk { color: var(--text); }
+.rail-month-full { color: var(--muted); font-weight: var(--weight-strong); }
+.rail-month-short { display: none; color: var(--muted); font-weight: var(--weight-bold); }
+.rail-cell.selected .rail-wk,
+.rail-cell.selected .rail-month-full,
+.rail-cell.selected .rail-month-short { color: var(--text); }
 
 .rail-bars { display: flex; flex-direction: column; gap: calc(2.5px * var(--ui)); }
 .rail-score-bar { display: block; height: calc(6.5px * var(--ui)); width: 100%; border-radius: calc(3.5px * var(--ui)); }
@@ -1120,10 +1124,15 @@ a { color: inherit; }
 
   .single-range-item { grid-template-columns: 96px minmax(0, 1fr); }
   #app .inspector-grid.cols-2,
-  #app.expanded-mode .inspector-grid.cols-2 { grid-template-columns: 92px repeat(2, 240px); width: max-content; min-width: 100%; }
+  #app.expanded-mode .inspector-grid.cols-2 { grid-template-columns: 74px repeat(2, minmax(0, 1fr)); width: 100%; }
   #app .inspector-grid.cols-3,
-  #app.expanded-mode .inspector-grid.cols-3 { grid-template-columns: 92px repeat(3, 240px); width: max-content; min-width: 100%; }
-  .grid-label-cell { position: sticky; left: 0; z-index: 2; }
+  #app.expanded-mode .inspector-grid.cols-3 { grid-template-columns: 74px repeat(3, minmax(145px, 1fr)); width: max-content; min-width: 100%; }
+  .grid-label-cell { position: sticky; left: 0; z-index: 2; padding: 6px 6px 6px 8px; }
+  .inspector-grid .range-cell { padding: 6px 8px; }
+  .inspector-grid .range-end { display: none; }
+  .inspector-grid .place-col-head { padding: 6px 8px; }
+  .inspector-grid .place-col-name { font-size: 14px; }
+  .inspector-grid .verdict-count { font-size: 19px; }
 
   .taste-slot { left: 8px !important; right: 8px !important; top: 8px; width: auto; max-height: 75%; }
   .list-slot { left: 8px; right: 8px; top: 8px; width: auto; }
@@ -1138,6 +1147,8 @@ a { color: inherit; }
   .rail-left { flex-direction: row; align-items: center; justify-content: space-between; }
   .rail-meta-row { display: none; }
   .rail-wk { display: none; }
+  .rail-month-full { display: none; }
+  .rail-month-short { display: inline; }
   .rail-cell { padding: 3px 1px 4px; }
   .rail-cell-label { font-size: 10px; }
 }

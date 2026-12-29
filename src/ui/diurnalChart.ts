@@ -46,7 +46,7 @@ export function forecastColumns(days: readonly InspectedDay[], labels: readonly 
   }));
 }
 
-export function yearColumns(months: readonly (readonly InspectedDay[])[], order: readonly number[], labels: readonly string[], selectedMonths: ReadonlySet<number>): DiurnalColumn[] {
+export function yearColumns(months: readonly (readonly InspectedDay[] | null)[], order: readonly number[], labels: readonly string[], selectedMonths: ReadonlySet<number>): DiurnalColumn[] {
   return order.map((monthIndex, idx) => {
     const sample = months[monthIndex] ?? [];
     const hourlyFeels = Array.from({ length: 12 }, (_, h) => medianOf(sample.map(d => d.hourlyFeels[h])));

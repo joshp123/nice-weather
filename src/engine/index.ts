@@ -92,6 +92,8 @@ export interface WeatherEngine {
   setTaste(taste: Taste): Promise<RedrawTiming>;
   /** Default dials use named data; a changed taste loads year records without selecting a period. */
   prepareYear(): Promise<void>;
+  /** Loads only the active period's records (1..12 months or 14 forecast days) for place inspection without downloading the entire year. */
+  preparePeriodRecords(period: Period): Promise<void>;
   /** Loads the 14-day forecast records so any place can render hourly comfort charts and range bars. */
   prepareForecast(): Promise<void>;
   /** Loads the 12-month climate records so typical-year charts and historical ranges render immediately. */
@@ -106,8 +108,8 @@ export interface WeatherEngine {
   setHoverBand(band: number | null): void;
   /** Decoded 14 forecast days for a point, shifted by its fine-grid temperature offset and scored for the active taste. */
   inspectPointForecast(latitude: number, longitude: number): readonly InspectedDay[] | null;
-  /** Decoded 12 months × 8 sampled real days for a point, shifted by fine-grid offsets and scored for the active taste. */
-  inspectPointYear(latitude: number, longitude: number): readonly (readonly InspectedDay[])[] | null;
+  /** Decoded 12 months × 8 sampled real days for a point (null for months not yet loaded), shifted by fine-grid offsets and scored for the active taste. */
+  inspectPointYear(latitude: number, longitude: number): readonly (readonly InspectedDay[] | null)[] | null;
   /** Synchronous; default named climate cards load compact facts, other current-period cards load Worker judgements. Named numbers supply other-period dials. Changed tastes use loaded overview records. Returns null while pending or unavailable. */
   judgePoint(latitude: number, longitude: number, period?: Period): PointVerdict | null;
   /** A place's compact named numbers or Worker card facts have not arrived yet. */

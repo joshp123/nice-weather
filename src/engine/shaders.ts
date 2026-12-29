@@ -133,6 +133,28 @@ void main() {
   result=vec4(u_single_day ? singleScore : floor(typical*10000.0+0.5)/10000.0,shares[3],shares[5],max(0.0,1.0-shares[1]));
 }`;
 
+/** Resolves a 1° cell's reference score: uses the (2,2) centre pixel if land, else averages valid land pixels in the 4x4 block.
+ *  Prevents coastal pixels from subtracting the sea sentinel (255) when the cell centre falls in water. */
+const cellReferenceHelper = `
+float cellReference(sampler2D grid, ivec2 blockOrigin, float scale, bool roundScores) {
+  ivec2 centre = min(blockOrigin + ivec2(2), ivec2(1439, 720));
+  float c = texelFetch(grid, centre, 0).r * scale;
+  if (c <= 100.5) return roundScores ? floor(c) : c;
+  float sum = 0.0;
+  float count = 0.0;
+  for (int dy = 0; dy < 4; dy++) {
+    for (int dx = 0; dx < 4; dx++) {
+      ivec2 q = min(blockOrigin + ivec2(dx, dy), ivec2(1439, 720));
+      float s = texelFetch(grid, q, 0).r * scale;
+      if (s <= 100.5) {
+        sum += roundScores ? floor(s) : s;
+        count += 1.0;
+      }
+    }
+  }
+  return count > 0.0 ? sum / count : -1.0;
+}`;
+
 /** Precomputes fine-grid (delta, landMask) into a GL_LINEAR-filterable RG16F texture once per grid change. */
 export const prepFineFragment = `#version 300 es
 precision highp float;
@@ -140,15 +162,14 @@ uniform highp sampler2D u_grid;
 uniform float u_grid_scale;
 uniform bool u_round_scores;
 out vec2 outDelta;
+${cellReferenceHelper}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   float v = texelFetch(u_grid, p, 0).r * u_grid_scale;
   if (v > 100.5) { outDelta = vec2(0.0, 0.0); return; }
   if (u_round_scores) v = floor(v);
-  ivec2 centre = min((p / 4) * 4 + ivec2(2), ivec2(1439, 600));
-  float c = texelFetch(u_grid, centre, 0).r * u_grid_scale;
-  if (u_round_scores) c = floor(c);
-  outDelta = vec2(v - c, 1.0);
+  float c = cellReference(u_grid, (p / 4) * 4, u_grid_scale, u_round_scores);
+  outDelta = c >= 0.0 ? vec2(v - c, 1.0) : vec2(0.0, 1.0);
 }`;
 
 /** Precomputes coarse 360x181 cell-centre (score, landMask) into a GL_LINEAR-filterable RG16F texture once per grid change. */
@@ -158,13 +179,11 @@ uniform highp sampler2D u_grid;
 uniform float u_grid_scale;
 uniform bool u_round_scores;
 out vec2 outCoarse;
+${cellReferenceHelper}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
-  ivec2 src = ivec2(p.x * 4 + 2, min(p.y * 4 + 2, 720));
-  float v = texelFetch(u_grid, src, 0).r * u_grid_scale;
-  if (v > 100.5) { outCoarse = vec2(0.0, 0.0); return; }
-  if (u_round_scores) v = floor(v);
-  outCoarse = vec2(v, 1.0);
+  float c = cellReference(u_grid, p * 4, u_grid_scale, u_round_scores);
+  outCoarse = c >= 0.0 ? vec2(c, 1.0) : vec2(0.0, 0.0);
 }`;
 
 /** Precomputes weighted 0.25° temperature offset & land mask (RG16F) on GPU once per period (0.2 ms, zero CPU pixel loop). */
@@ -265,6 +284,11 @@ precision highp float;
 uniform highp sampler2D u_fine_offset; // 1440x721 RG16F: (offsetC, landMask)
 uniform highp sampler2D u_phys_a;      // 360x180 RGBA16F: (sun14, shade15, eve21, landMask)
 uniform highp sampler2D u_phys_b;      // 360x180 RGBA16F: (rain, wind, dew, landMask)
+uniform highp sampler2D u_phys_c;      // 360x180 RGBA16F: mean daily (rainFactor*100, windFactor*100, humidityFactor*100, landMask)
+uniform highp sampler2D u_fine_delta;  // 1440x721 RG16F: exact Nice Days fine delta
+uniform highp sampler2D u_coarse_grid; // 360x181 RG16F: exact Nice Days coarse score
+uniform float u_overview_smoothing;
+uniform bool u_has_score_field;
 uniform vec4 u_thermal_taste;          // (warmShift, heatShift, eveningShift, humidityShift)
 uniform vec2 u_weather_taste;          // (windShift, rainScale)
 uniform int u_layer_mode;              // 1=why-not, 2=warmth, 3=evening, 4=rain, 5=wind, 6=humidity
@@ -292,25 +316,30 @@ void main() {
   vec2 coarseCoord = (cell - 2.0) * 0.25;
 
   if (u_layer_mode == 1) {
-    // Limiting factor: bicubic-interpolate all 6 physical quantities FIRST, then classify per-pixel!
+    // Limiting factor: align the Nice/Not-Nice contour directly with the exact Nice Days score field,
+    // and use true day-by-day factor averages for Rain, Wind, and Humidity so single stormy days aren't washed out by means.
     vec4 pa = sampleBicubicLinear(u_phys_a, coarseCoord, vec2(360.0, 180.0));
-    vec4 pb = sampleBicubicLinear(u_phys_b, coarseCoord, vec2(360.0, 180.0));
+    vec4 pc = sampleBicubicLinear(u_phys_c, coarseCoord, vec2(360.0, 180.0));
     float ma = max(pa.a, 0.00001);
-    float mb = max(pb.a, 0.00001);
+    float mc = max(pc.a, 0.00001);
     float s14 = pa.r / ma + off;
     float sh15 = pa.g / ma + off;
     float e21 = pa.b / ma + off;
-    float rn = max(0.0, pb.r / mb);
-    float wn = max(0.0, pb.g / mb);
-    float dw = pb.b / mb;
 
-    // 5 physical factor scores (0..100) + combined Nice score check matching the Nice Days >= 55 threshold
     float cScore = min(cold(s14 - u_thermal_taste.x), eveningGrade(e21 - u_thermal_taste.z));
     float hScore = heat(sh15 + u_thermal_taste.y);
-    float rScore = rainCurve(rn * u_weather_taste.y) * 100.0;
-    float wScore = windCurve(wn - u_weather_taste.x) * 100.0;
-    float mScore = humidityCurve(dw - u_thermal_taste.w) * 100.0;
+    float rScore = clamp(pc.r / mc, 0.0, 100.0);
+    float wScore = clamp(pc.g / mc, 0.0, 100.0);
+    float mScore = clamp(pc.b / mc, 0.0, 100.0);
+
     float combined = min(cScore, hScore) * (rScore * 0.01) * (wScore * 0.01) * (mScore * 0.01);
+    if (u_has_score_field) {
+      vec2 fineDetail = sampleBicubicLinear(u_fine_delta, cell, vec2(1440.0, 721.0)).rg;
+      if (fineDetail.y >= 0.00001) {
+        vec2 cellLattice = sampleBicubicLinear(u_coarse_grid, coarseCoord, vec2(360.0, 181.0)).rg;
+        combined = cellLattice.x / max(cellLattice.y, 0.00001) + fineDetail.x / fineDetail.y * (1.0 - u_overview_smoothing);
+      }
+    }
 
     float scores[6];
     scores[0] = cScore; // Cold
@@ -318,7 +347,7 @@ void main() {
     scores[2] = rScore; // Rain
     scores[3] = wScore; // Wind
     scores[4] = mScore; // Muggy
-    // Nice wins if and only if combined >= 55 (agreeing with Nice Days), with smooth margin at the 55 contour
+    // Nice wins if and only if the exact Nice Days score >= 55, with smooth margin at the 55 contour
     int worst = 0;
     int secondWorst = 1;
     if (scores[1] < scores[0]) { worst = 1; secondWorst = 0; }
